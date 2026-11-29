@@ -25,6 +25,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from orchestrator.build_projects import list_build_projects
+from orchestrator.grader import list_all_domain_projects
 from orchestrator.grader import list_all_scenarios
 from orchestrator.models import (
     ALLOWED_FLY_REGIONS,
@@ -356,6 +357,7 @@ def create_orchestrator_app(
         return {
             "scenarios": list_all_scenarios(),
             "projects": list_build_projects(),
+            "domain_projects": list_all_domain_projects(),
         }
 
     @app.post(

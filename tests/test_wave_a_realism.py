@@ -273,3 +273,20 @@ def test_new_domain_project_harnesses_fullstack_ai_and_data() -> None:
                 assert r_ref["all_passed"] is True, f"[{pid}] reference failed: {r_ref['stages']}"
                 assert r_ref["stages_passed"] == 5
     assert total_projects == 6
+
+
+def test_unified_workspace_project_router_handles_all_14_projects() -> None:
+    from orchestrator.grader import list_all_domain_projects, scaffold_workspace_project, test_workspace_project
+
+    doms = list_all_domain_projects()
+    assert len(doms) == 6
+    for item in doms:
+        pid = item["project_id"]
+        with tempfile.TemporaryDirectory(prefix=f"crucible-uni-{pid}-") as td:
+            root = Path(td)
+            scaffold_workspace_project(root, pid, use_reference=False)
+            r0 = test_workspace_project(root, pid)
+            assert r0["all_passed"] is False and r0["stages_passed"] == 0
+            scaffold_workspace_project(root, pid, use_reference=True)
+            r1 = test_workspace_project(root, pid)
+            assert r1["all_passed"] is True and r1["stages_passed"] == 5

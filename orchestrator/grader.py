@@ -43,11 +43,47 @@ try:
         run_project_stage_tests,
         scaffold_project_workspace,
     )
+    from fullstack_projects import (  # type: ignore[import-not-found]
+        FULLSTACK_PROJECTS,
+        list_fullstack_projects,
+        run_fullstack_project_tests,
+        scaffold_fullstack_project,
+    )
+    from ai_projects import (  # type: ignore[import-not-found]
+        AI_PROJECTS,
+        list_ai_projects,
+        run_ai_project_tests,
+        scaffold_ai_project,
+    )
+    from data_projects import (  # type: ignore[import-not-found]
+        DATA_PROJECTS,
+        list_data_projects,
+        run_data_project_tests,
+        scaffold_data_project,
+    )
 except ImportError:
     from orchestrator.build_projects import (
         list_build_projects,
         run_project_stage_tests,
         scaffold_project_workspace,
+    )
+    from orchestrator.fullstack_projects import (
+        FULLSTACK_PROJECTS,
+        list_fullstack_projects,
+        run_fullstack_project_tests,
+        scaffold_fullstack_project,
+    )
+    from orchestrator.ai_projects import (
+        AI_PROJECTS,
+        list_ai_projects,
+        run_ai_project_tests,
+        scaffold_ai_project,
+    )
+    from orchestrator.data_projects import (
+        DATA_PROJECTS,
+        list_data_projects,
+        run_data_project_tests,
+        scaffold_data_project,
     )
 
 try:
@@ -1725,11 +1761,31 @@ def arm_scenario_fault(
     )
 
 
+def list_all_domain_projects() -> list[dict[str, Any]]:
+    return [
+        *list_fullstack_projects(),
+        *list_ai_projects(),
+        *list_data_projects(),
+    ]
+
+
 def scaffold_workspace_project(root: Path, project_id: str, *, use_reference: bool = False) -> dict[str, Any]:
+    if project_id in FULLSTACK_PROJECTS:
+        return scaffold_fullstack_project(root, project_id, use_reference=use_reference)
+    if project_id in AI_PROJECTS:
+        return scaffold_ai_project(root, project_id, use_reference=use_reference)
+    if project_id in DATA_PROJECTS:
+        return scaffold_data_project(root, project_id, use_reference=use_reference)
     return scaffold_project_workspace(root, project_id, use_reference=use_reference)
 
 
 def test_workspace_project(root: Path, project_id: str) -> dict[str, Any]:
+    if project_id in FULLSTACK_PROJECTS:
+        return run_fullstack_project_tests(root, project_id, _scrubbed_subprocess_env, _unprivileged_preexec)
+    if project_id in AI_PROJECTS:
+        return run_ai_project_tests(root, project_id, _scrubbed_subprocess_env, _unprivileged_preexec)
+    if project_id in DATA_PROJECTS:
+        return run_data_project_tests(root, project_id, _scrubbed_subprocess_env, _unprivileged_preexec)
     return run_project_stage_tests(root, project_id, _scrubbed_subprocess_env, _unprivileged_preexec)
 
 
