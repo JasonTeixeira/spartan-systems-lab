@@ -22,6 +22,7 @@ LabTemplateId = Literal[
 ]
 
 SandboxTier = Literal["free", "pro", "enterprise"]
+ComputeTier = Literal["tier_a", "tier_b"]
 SandboxStatus = Literal["provisioning", "running", "terminated", "expired"]
 FlyRegion = Literal["iad", "ams", "sin"]
 ALLOWED_FLY_REGIONS: tuple[str, ...] = ("iad", "ams", "sin")
@@ -35,6 +36,12 @@ class TierQuota:
     cpu_limit: float
     memory_mb: int
     pids_limit: int
+    # Unified ADR-001 3-Tier Compute & Voice budgets (synced with spartan-academy lib/quotas.ts)
+    monthly_tier_a_hours: int = 2
+    monthly_tier_b_hours: int = 0
+    tier_b_cpu_limit: float = 0.0
+    tier_b_memory_mb: int = 0
+    monthly_voice_minutes: int = 10
 
 
 TIER_QUOTAS: dict[SandboxTier, TierQuota] = {
@@ -45,6 +52,11 @@ TIER_QUOTAS: dict[SandboxTier, TierQuota] = {
         cpu_limit=1.0,
         memory_mb=512,
         pids_limit=64,
+        monthly_tier_a_hours=2,
+        monthly_tier_b_hours=0,
+        tier_b_cpu_limit=0.0,
+        tier_b_memory_mb=0,
+        monthly_voice_minutes=10,
     ),
     "pro": TierQuota(
         tier="pro",
@@ -53,6 +65,11 @@ TIER_QUOTAS: dict[SandboxTier, TierQuota] = {
         cpu_limit=1.0,
         memory_mb=1024,
         pids_limit=256,
+        monthly_tier_a_hours=45,
+        monthly_tier_b_hours=15,
+        tier_b_cpu_limit=2.0,
+        tier_b_memory_mb=4096,
+        monthly_voice_minutes=120,
     ),
     "enterprise": TierQuota(
         tier="enterprise",
@@ -61,6 +78,11 @@ TIER_QUOTAS: dict[SandboxTier, TierQuota] = {
         cpu_limit=2.0,
         memory_mb=2048,
         pids_limit=512,
+        monthly_tier_a_hours=140,
+        monthly_tier_b_hours=60,
+        tier_b_cpu_limit=4.0,
+        tier_b_memory_mb=8192,
+        monthly_voice_minutes=300,
     ),
 }
 
@@ -91,9 +113,9 @@ LAB_TEMPLATES: dict[LabTemplateId, LabTemplateSpec] = {
     "lab1-core-engine": LabTemplateSpec(
         id="lab1-core-engine",
         module="M01",
-        title="Lab 1 · Core Engine (Real Postgres 16, PgBouncer, Redis, FastAPI)",
+        title="Lab 1 · Core Engine (Real PostgreSQL 15 + pgvector, PgBouncer, Redis, FastAPI)",
         image=SANDBOX_IMAGE,
-        summary="Live PostgreSQL 16 (15k rows), PgBouncer :6432, Redis :6379 & FastAPI :8000 with 4 randomized production faults.",
+        summary="Live PostgreSQL 15 + pgvector (60k rows), PgBouncer :6432, Redis 7 :6379 & FastAPI :8000 with 5 randomized production faults.",
         archos_canvas_id="dgm_spartan-lab1-core-engine",
     ),
     "lab2-linux-tls": LabTemplateSpec(
@@ -172,9 +194,9 @@ LAB_TEMPLATES: dict[LabTemplateId, LabTemplateSpec] = {
     "lab11-p0-capstone": LabTemplateSpec(
         id="lab11-p0-capstone",
         module="M12",
-        title="Lab 11 · PRINCIPAL P0 CAPSTONE (Live NGINX + PgBouncer + Postgres 16)",
+        title="Lab 11 · PRINCIPAL P0 CAPSTONE (Live NGINX + PgBouncer + PostgreSQL 15)",
         image=SANDBOX_IMAGE,
-        summary="SEV-0 3-layer cascading meltdown: diagnose & fix real Postgres 16, PgBouncer :6432, and NGINX TLS :8443 simultaneously.",
+        summary="SEV-0 3-layer cascading meltdown: diagnose & fix real PostgreSQL 15 + pgvector, PgBouncer :6432, and NGINX TLS :8443 simultaneously.",
         archos_canvas_id="dgm_payment-system",
         needs_net_admin=True,
     ),
@@ -186,6 +208,7 @@ class ProvisionRequest(BaseModel):
     user_id: str = Field(..., min_length=2, max_length=128, pattern=r"^[a-zA-Z0-9_.:@-]+$")
     template_id: LabTemplateId
     tier: SandboxTier = "free"
+    compute_tier: ComputeTier = "tier_a"
     arm_blind_chaos: bool = False
     scenario_id: str | None = Field(default=None, max_length=80)
     persist_volume: bool = False
@@ -199,6 +222,7 @@ class SandboxSession(BaseModel):
     template_id: LabTemplateId
     module: str
     tier: SandboxTier
+    compute_tier: ComputeTier = "tier_a"
     status: SandboxStatus
     backend: str = "fly"
     fly_machine_id: str | None = None

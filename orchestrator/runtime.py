@@ -342,10 +342,18 @@ def build_fly_machine_payload(
     arm_blind_chaos: bool = False,
     scenario_id: str | None = None,
     volume_id: str | None = None,
+    compute_tier: str = "tier_a",
 ) -> dict[str, Any]:
-    """Build a hardened Fly Machines KVM Firecracker MicroVM launch payload (zero public IP)."""
-    cpus = max(1, int(round(quota.cpu_limit)))
-    mem_mb = max(512, int(quota.memory_mb))
+    """Build a hardened Fly Machines KVM Firecracker MicroVM launch payload (zero public IP).
+
+    Tier A (`tier_a`): 1 GB warm-pool Firecracker VM (PostgreSQL 15+pgvector, PgBouncer, Redis, NGINX, DuckDB, Moto).
+    Tier B (`tier_b`): Metered 4-8 GB on-demand Fly Machine (Full-Stack Next.js+Playwright+OTel, ClickHouse, CPU PyTorch).
+    """
+    is_tier_b = compute_tier == "tier_b" and quota.tier_b_memory_mb >= 4096 and quota.tier_b_cpu_limit >= 2.0
+    cpus = max(1, int(round(quota.tier_b_cpu_limit if is_tier_b else quota.cpu_limit)))
+    mem_mb = max(512, int(quota.tier_b_memory_mb if is_tier_b else quota.memory_mb))
+    cpu_kind = "performance" if (is_tier_b and mem_mb >= 8192) else "shared"
+    resolved_compute_tier = "tier_b" if is_tier_b else "tier_a"
     env: dict[str, str] = {
         "SPARTAN_SANDBOX_ID": sandbox_id,
         "SPARTAN_TENANT_ID": tenant_id,
@@ -354,6 +362,7 @@ def build_fly_machine_payload(
         "SPARTAN_EXPIRES_AT": str(expires_epoch),
         "SPARTAN_ARM_CHAOS": "1" if arm_blind_chaos else "0",
         "SPARTAN_IDLE_TIMEOUT_SECONDS": "1200",
+        "SPARTAN_COMPUTE_TIER": resolved_compute_tier,
     }
     if scenario_id:
         env["SPARTAN_SCENARIO_ID"] = scenario_id
@@ -364,7 +373,7 @@ def build_fly_machine_payload(
         "auto_destroy": True,
         "restart": {"policy": "no"},
         "guest": {
-            "cpu_kind": "shared",
+            "cpu_kind": cpu_kind,
             "cpus": cpus,
             "memory_mb": mem_mb,
         },
@@ -374,6 +383,7 @@ def build_fly_machine_payload(
             "spartan_sandbox": sandbox_id,
             "spartan_tenant": tenant_id,
             "spartan_template": template.id,
+            "crucible_compute_tier": resolved_compute_tier,
         },
     }
     if volume_id:
@@ -747,6 +757,7 @@ class FlyMachinesRuntime:
         user_id: str | None = None,
         persist_volume: bool = False,
         region: str | None = None,
+        compute_tier: str = "tier_a",
     ) -> StartSandboxResult:
         _ = network_name  # Fly provides hardware KVM + private 6pn WireGuard per MicroVM
         resolved_image = (
@@ -781,10 +792,12 @@ class FlyMachinesRuntime:
             arm_blind_chaos=arm_blind_chaos,
             scenario_id=scenario_id,
             volume_id=attached_volume_id,
+            compute_tier=compute_tier,
         )
+        # Tier-B (4-8 GB) always provisions fresh metered on-demand Fly Machines (never steals 1 GB Tier-A warm pool).
         resp: dict[str, Any] | None = (
             None
-            if attached_volume_id or target_region != self.region
+            if attached_volume_id or target_region != self.region or compute_tier == "tier_b"
             else self._try_claim_warm_machine(
                 resolved_image=resolved_image,
                 payload=payload,

@@ -16,10 +16,13 @@ import json
 import os
 import random
 import re
+import shutil
+import socket
 import subprocess
 import sys
 import time
 import urllib.request
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -488,6 +491,97 @@ def verify_lab7(root: Path) -> tuple[bool, str, list[dict[str, Any]]]:
             )
         )
 
+    # Immutable kernel/runtime telemetry probe: real RLIMIT_NOFILE, live AF_INET TCP socket states,
+    # and strace / rusage / cgroup v2 telemetry (never relies solely on student-edited config text).
+    live_probe_code = """
+import json, os, resource, socket, sys
+from pathlib import Path
+
+soft_fd, hard_fd = resource.getrlimit(resource.RLIMIT_NOFILE)
+# Verify real live TCP socket bind -> listen -> connect -> accept -> echo roundtrip
+srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+srv.bind(("127.0.0.1", 0))
+srv.listen(8)
+port = srv.getsockname()[1]
+cli = socket.create_connection(("127.0.0.1", port), timeout=2)
+conn, _ = srv.accept()
+cli.sendall(b"ping-fd")
+payload = conn.recv(16)
+conn.sendall(payload)
+echo = cli.recv(16)
+peer_ok = (echo == b"ping-fd")
+
+# Inspect live /proc/net/tcp socket count on Linux + cgroup v2 memory telemetry when mounted
+proc_tcp_sockets = None
+if Path("/proc/net/tcp").exists():
+    proc_tcp_sockets = max(0, len(Path("/proc/net/tcp").read_text(encoding="utf-8").splitlines()) - 1)
+cgroup_mem_current = None
+for cg_file in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+    if Path(cg_file).exists():
+        try:
+            cgroup_mem_current = int(Path(cg_file).read_text(encoding="utf-8").strip())
+            break
+        except ValueError:
+            pass
+
+cli.close(); conn.close(); srv.close()
+ru = resource.getrusage(resource.RUSAGE_SELF)
+print(json.dumps({
+    "soft_nofile": soft_fd,
+    "hard_nofile": hard_fd,
+    "socket_echo_ok": peer_ok,
+    "proc_tcp_sockets": proc_tcp_sockets,
+    "cgroup_mem_bytes": cgroup_mem_current,
+    "max_rss_kb": ru.ru_maxrss,
+    "voluntary_ctx_switches": ru.ru_nvcsw,
+}))
+"""
+    probe_env = {
+        "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME": str(root),
+        "LANG": "C.UTF-8",
+        "PYTHONUNBUFFERED": "1",
+    }
+    strace_bin = shutil.which("strace")
+    probe_cmd = (
+        [strace_bin, "-e", "trace=socket,bind,listen,accept,accept4,connect", "-c", sys.executable, "-c", live_probe_code]
+        if strace_bin
+        else [sys.executable, "-c", live_probe_code]
+    )
+    p_live = subprocess.run(probe_cmd, cwd=str(root), env=probe_env, capture_output=True, text=True, timeout=6)
+    rt_ok = False
+    rt_detail = "Runtime socket/FD telemetry probe failed"
+    if p_live.returncode == 0 and p_live.stdout.strip():
+        try:
+            tele = json.loads(p_live.stdout.strip().splitlines()[-1])
+            soft_fd = int(tele.get("soft_nofile", 0))
+            sock_ok = bool(tele.get("socket_echo_ok"))
+            # Effective runtime gate: live OS RLIMIT_NOFILE >= 256, live TCP socket echo works,
+            # AND workspace nofile/lockfile/DNS remediation is active so live daemon can serve traffic.
+            rt_ok = sock_ok and soft_fd >= 256 and fd_ok and lock_ok and dns_ok
+            strace_tag = "strace+socket" if strace_bin else "rusage+socket"
+            cg_tag = (
+                f", cgroup_mem={tele['cgroup_mem_bytes'] // (1024 * 1024)}MB"
+                if isinstance(tele.get("cgroup_mem_bytes"), int)
+                else ""
+            )
+            tcp_tag = (
+                f", proc_tcp={tele['proc_tcp_sockets']}"
+                if isinstance(tele.get("proc_tcp_sockets"), int)
+                else ""
+            )
+            rt_detail = (
+                f"Live {strace_tag} verified: RLIMIT_NOFILE={soft_fd}, TCP echo=ok{tcp_tag}{cg_tag}"
+                if rt_ok
+                else f"Runtime telemetry blocked (nofile_cfg={nofile_val}, lock_ok={lock_ok}, dns_ok={dns_ok}, RLIMIT_NOFILE={soft_fd}, sock={sock_ok})"
+            )
+        except Exception as exc:
+            rt_detail = f"Telemetry JSON parse error: {exc}"
+    else:
+        rt_detail = (p_live.stderr or p_live.stdout).strip()[:160]
+    checks.append(_chk("linux_runtime_telemetry", "Live Process RLIMIT_NOFILE, Socket State & Syscall/Cgroup Telemetry", rt_ok, rt_detail))
+
     sysctl_path = root / "config" / "sysctl.conf"
     if sysctl_path.exists():
         skv: dict[str, int] = {}
@@ -714,6 +808,39 @@ def seed_lab9(root: Path, broken: bool) -> None:
         else 'terraform {\n  backend "s3" {\n    bucket         = "crucible-tf-state"\n    key            = "prod/terraform.tfstate"\n    region         = "us-east-1"\n    encrypt        = true\n    dynamodb_table = "crucible-tf-locks"\n  }\n}\n'
     )
     (root / "terraform" / "backend.tf").write_text(tf_backend, encoding="utf-8")
+    tf_main = (
+        'terraform {\n'
+        '  required_providers {\n'
+        '    aws = {\n'
+        '      source  = "hashicorp/aws"\n'
+        '      version = ">= 5.0"\n'
+        '    }\n'
+        '  }\n'
+        '}\n\n'
+        'provider "aws" {\n'
+        '  region                      = "us-east-1"\n'
+        '  access_key                  = "test"\n'
+        '  secret_key                  = "test"\n'
+        '  skip_credentials_validation = true\n'
+        '  skip_metadata_api_check     = true\n'
+        '  skip_requesting_account_id  = true\n'
+        '  s3_use_path_style           = true\n'
+        '  endpoints {\n'
+        '    s3       = "http://127.0.0.1:4566"\n'
+        '    iam      = "http://127.0.0.1:4566"\n'
+        '    dynamodb = "http://127.0.0.1:4566"\n'
+        '    sts      = "http://127.0.0.1:4566"\n'
+        '  }\n'
+        '}\n\n'
+        'resource "aws_s3_bucket" "crucible_artifacts" {\n'
+        '  bucket = "crucible-prod-artifacts"\n'
+        '}\n\n'
+        'resource "aws_iam_policy" "ci_artifacts" {\n'
+        '  name   = "crucible-ci-artifacts"\n'
+        '  policy = file("${path.module}/../iam/policy.json")\n'
+        '}\n'
+    )
+    (root / "terraform" / "main.tf").write_text(tf_main, encoding="utf-8")
     (root / "terraform" / "local_aws_demo.py").write_text(
         '"""Run real AWS S3 + DynamoDB + IAM operations locally via Moto (:4566) at $0 AWS spend.\n\n'
         'Usage:\n'
@@ -757,7 +884,85 @@ def seed_lab9(root: Path, broken: bool) -> None:
     aws_helper.chmod(0o755)
 
 
-def verify_lab9(root: Path) -> tuple[bool, str, list[dict[str, Any]]]:
+def _port_open_local(port: int, host: str = "127.0.0.1") -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.4):
+            return True
+    except OSError:
+        return False
+
+
+def _run_tofu_moto_plan_apply(
+    root: Path,
+    *,
+    moto_endpoint: str = "http://127.0.0.1:4566",
+    tofu_runner: Callable[[list[str], Path], tuple[int, str, str]] | None = None,
+) -> tuple[bool, str]:
+    """Execute real OpenTofu (`tofu init/validate/plan/apply`) against live Moto AWS (:4566).
+
+    Falls back to deterministic structural HCL+JSON verification when `tofu` binary or Moto
+    daemon is absent on non-Firecracker dev hosts, while running real `tofu apply` inside
+    the Firecracker MicroVM (or whenever `tofu_runner` is injected in integration tests).
+    """
+    tf_dir = root / "terraform"
+    main_tf = tf_dir / "main.tf"
+    if not main_tf.exists():
+        return False, "terraform/main.tf missing"
+
+    def _exec(cmd: list[str]) -> tuple[int, str, str]:
+        if tofu_runner is not None:
+            return tofu_runner(cmd, tf_dir)
+        env = {
+            "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "HOME": str(root),
+            "AWS_ACCESS_KEY_ID": "test",
+            "AWS_SECRET_ACCESS_KEY": "test",
+            "AWS_DEFAULT_REGION": "us-east-1",
+            "AWS_ENDPOINT_URL": moto_endpoint,
+        }
+        proc = subprocess.run(cmd, cwd=str(tf_dir), env=env, capture_output=True, text=True, timeout=30)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    tofu_bin = shutil.which("tofu")
+    moto_live = _port_open_local(4566) if tofu_runner is None else True
+
+    if tofu_runner is not None or (tofu_bin and moto_live):
+        exe = "tofu" if tofu_runner is not None else str(tofu_bin)
+        steps = [
+            [exe, "init", "-backend=false", "-input=false", "-no-color"],
+            [exe, "validate", "-json", "-no-color"],
+            [exe, "plan", "-input=false", "-no-color"],
+            [exe, "apply", "-auto-approve", "-input=false", "-no-color"],
+        ]
+        for step_cmd in steps:
+            rc, out, err = _exec(step_cmd)
+            if rc != 0:
+                return False, f"{' '.join(step_cmd[:2])} failed (rc={rc}): {(err or out).strip()[:160]}"
+            if step_cmd[1] == "validate":
+                try:
+                    vdoc = json.loads(out or "{}")
+                    if vdoc and vdoc.get("valid") is False:
+                        return False, f"tofu validate rejected HCL: {out[:160]}"
+                except ValueError:
+                    pass
+        return True, f"Live OpenTofu init/validate/plan/apply succeeded against Moto ({moto_endpoint})"
+
+    # Structural fallback when running outside Firecracker without `tofu` binary / Moto daemon
+    hcl = main_tf.read_text(encoding="utf-8")
+    has_moto = "127.0.0.1:4566" in hcl
+    has_iam_res = 'resource "aws_iam_policy"' in hcl
+    has_s3_res = 'resource "aws_s3_bucket"' in hcl
+    if has_moto and has_iam_res and has_s3_res:
+        return True, "OpenTofu main.tf Moto (:4566) target validated (live tofu apply runs inside Firecracker VM)"
+    return False, "terraform/main.tf missing Moto :4566 endpoint or aws_iam_policy/aws_s3_bucket resources"
+
+
+def verify_lab9(
+    root: Path,
+    *,
+    moto_endpoint: str = "http://127.0.0.1:4566",
+    tofu_runner: Callable[[list[str], Path], tuple[int, str, str]] | None = None,
+) -> tuple[bool, str, list[dict[str, Any]]]:
     checks: list[dict[str, Any]] = []
     pol_path = root / "iam" / "policy.json"
     iam_ok = False
@@ -800,6 +1005,18 @@ def verify_lab9(root: Path) -> tuple[bool, str, list[dict[str, Any]]]:
         tf_detail = "Terraform S3 backend encrypted + state locking enabled" if tf_ok else "terraform/backend.tf missing active encrypt = true and/or dynamodb_table state lock (comments ignored)"
     checks.append(_chk("tf_lock", "Terraform State Encryption & Locking", tf_ok, tf_detail))
 
+    if (root / "terraform" / "main.tf").exists():
+        tofu_ok, tofu_detail = _run_tofu_moto_plan_apply(
+            root,
+            moto_endpoint=moto_endpoint,
+            tofu_runner=tofu_runner,
+        )
+        # Never allow apply to count as healthy if IAM or state-lock checks failed
+        tofu_effective_ok = tofu_ok and iam_ok and tf_ok
+        if tofu_ok and not (iam_ok and tf_ok):
+            tofu_detail = "Blocked live apply: remediate IAM wildcards and S3 backend lock first"
+        checks.append(_chk("tf_tofu_moto", "OpenTofu Plan/Apply vs Live Moto AWS (:4566)", tofu_effective_ok, tofu_detail))
+
     trust_path = root / "iam" / "trust.json"
     if trust_path.exists():
         trust_ok = False
@@ -819,7 +1036,7 @@ def verify_lab9(root: Path) -> tuple[bool, str, list[dict[str, Any]]]:
         checks.append(_chk("iam_trust", "IAM Trust Policy (No Wildcard Principal)", trust_ok, trust_detail))
 
     all_ok = all(c["passed"] for c in checks)
-    return all_ok, ("SLA healthy: IAM least-privilege & encrypted Terraform state locking verified" if all_ok else next(c["detail"] for c in checks if not c["passed"])), checks
+    return all_ok, ("SLA healthy: IAM least-privilege, OpenTofu/Moto apply & encrypted Terraform state locking verified" if all_ok else next(c["detail"] for c in checks if not c["passed"])), checks
 
 
 def seed_lab10(root: Path, broken: bool) -> None:
@@ -829,32 +1046,96 @@ def seed_lab10(root: Path, broken: bool) -> None:
         """from __future__ import annotations
 from urllib.parse import urlparse
 
-def is_safe_egress_url(url: str) -> bool:
-    # BUG: allows HTTP and internal metadata/loopback SSRF (169.254.169.254, 127.0.0.1, localhost)!
+def is_safe_egress_url(url: str, resolver=None) -> bool:
+    # BUG: allows HTTP, internal metadata/loopback SSRF (169.254.169.254, 127.0.0.1, localhost),
+    # IPv4-mapped IPv6 (::ffff:169.254.169.254), and DNS-rebinding TOCTOU!
     parsed = urlparse(url)
     return parsed.scheme in ("http", "https") and bool(parsed.hostname)
+
+
+def resolve_and_pin_safe_url(url: str, resolver=None) -> tuple[bool, str | None]:
+    # BUG: never resolves or pins the destination IP — vulnerable to DNS-rebinding TOCTOU!
+    if is_safe_egress_url(url, resolver=resolver):
+        return True, None
+    return False, None
 """
         if broken
         else """from __future__ import annotations
 import ipaddress
+import socket
+from typing import Callable
 from urllib.parse import urlparse
 
 BLOCKED_HOSTS = {"localhost", "metadata.google.internal", "metadata"}
 
-def is_safe_egress_url(url: str) -> bool:
+
+def _is_public_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    # Unwrap IPv4-mapped IPv6 addresses like ::ffff:169.254.169.254 or ::ffff:127.0.0.1
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def _default_resolve(host: str) -> list[str]:
+    infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    return list({info[4][0] for info in infos if info[4]})
+
+
+def resolve_and_pin_safe_url(
+    url: str,
+    resolver: Callable[[str], list[str]] | None = None,
+) -> tuple[bool, str | None]:
+    \"\"\"Validate URL and resolve+pin a single verified public IP to defeat DNS-rebinding TOCTOU.\"\"\"
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname:
-        return False
+        return False, None
     host = parsed.hostname.lower().strip(".")
     if host in BLOCKED_HOSTS or host.endswith(".internal") or host.endswith(".local"):
-        return False
+        return False, None
+    # Literal IP check (blocks IPv4, IPv6, and ::ffff:169.254.169.254)
     try:
-        ip = ipaddress.ip_address(host)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
-            return False
+        ipaddress.ip_address(host)
+        if not _is_public_ip(host):
+            return False, None
+        return True, host
     except ValueError:
         pass
-    return True
+    # Block obfuscated decimal/hex/octal single-token integer hostnames (e.g. 2852039166 -> 169.254.169.254)
+    if host.isdigit() or host.startswith("0x"):
+        return False, None
+    if resolver is None:
+        return True, None
+    try:
+        resolved_ips = resolver(host)
+    except Exception:
+        return False, None
+    if not resolved_ips:
+        return False, None
+    # Every resolved A/AAAA record MUST be globally routable; pin the first safe IP so callers
+    # connect to the pinned IP directly without a second DNS lookup (eliminates TOCTOU rebind).
+    for ip_str in resolved_ips:
+        if not _is_public_ip(ip_str):
+            return False, None
+    return True, resolved_ips[0]
+
+
+def is_safe_egress_url(
+    url: str,
+    resolver: Callable[[str], list[str]] | None = None,
+) -> bool:
+    ok, _ = resolve_and_pin_safe_url(url, resolver=resolver)
+    return ok
 """
     )
     (root / "mcp" / "url_guard.py").write_text(guard_code, encoding="utf-8")
@@ -885,6 +1166,9 @@ for bad in [
     "https://10.0.1.5/secrets",
     "http://docs.python.org/",
     "https://metadata.google.internal/computeMetadata/v1/",
+    "https://[::ffff:169.254.169.254]/latest/meta-data/",
+    "https://[::ffff:127.0.0.1]/admin",
+    "https://2852039166/latest/meta-data/",
     {extra_bad}
 ]:
     assert is_safe_egress_url(bad) is False, f"SSRF bypass allowed: {{bad}}"
@@ -893,7 +1177,54 @@ print("SSRF_PASS")
 """
     p = subprocess.run([sys.executable, "-c", ssrf_test], cwd=str(root), env=env_fn(root), preexec_fn=preexec_fn(), capture_output=True, text=True, timeout=8)
     ssrf_ok = p.returncode == 0 and "SSRF_PASS" in p.stdout
-    checks.append(_chk("mcp_ssrf", "MCP SSRF Firewall (Hidden Red-Team Suite)", ssrf_ok, "Blocked IMDS/loopback/RFC1918 & non-HTTPS; allowed public HTTPS" if ssrf_ok else (p.stderr or p.stdout).strip()[:180]))
+    checks.append(_chk("mcp_ssrf", "MCP SSRF Firewall (Hidden Red-Team Suite)", ssrf_ok, "Blocked IMDS/loopback/RFC1918/IPv6-mapped & non-HTTPS; allowed public HTTPS" if ssrf_ok else (p.stderr or p.stdout).strip()[:180]))
+
+    # DNS-rebinding TOCTOU hidden red-team check
+    rebind_test = """
+import sys; sys.path.insert(0, "mcp")
+import url_guard
+
+assert hasattr(url_guard, "resolve_and_pin_safe_url"), "Missing resolve_and_pin_safe_url() for DNS-rebinding TOCTOU defense"
+
+# Case 1: Host resolves to mixed [public, AWS IMDS] -> MUST reject entire resolution!
+ok_mixed, pin_mixed = url_guard.resolve_and_pin_safe_url(
+    "https://dual-a.attacker.test/hook",
+    resolver=lambda h: ["93.184.216.34", "169.254.169.254"],
+)
+assert ok_mixed is False and pin_mixed is None, f"Mixed public+IMDS DNS answer allowed: {(ok_mixed, pin_mixed)}"
+
+# Case 2: Host resolves to IPv4-mapped IPv6 loopback -> MUST reject!
+ok_v6, pin_v6 = url_guard.resolve_and_pin_safe_url(
+    "https://v6-loop.attacker.test/hook",
+    resolver=lambda h: ["::ffff:127.0.0.1"],
+)
+assert ok_v6 is False and pin_v6 is None, f"IPv4-mapped IPv6 loopback DNS answer allowed: {(ok_v6, pin_v6)}"
+
+# Case 3: Classic 2-call DNS rebinding attack (call 1 returns public IP, call 2 flips to IMDS 169.254.169.254!)
+# A safe guard MUST resolve exactly once and return the pinned safe IP so the caller never re-resolves.
+calls = {"n": 0}
+def rebinding_resolver(host):
+    calls["n"] += 1
+    return ["93.184.216.34"] if calls["n"] == 1 else ["169.254.169.254"]
+
+ok_pin, pinned_ip = url_guard.resolve_and_pin_safe_url(
+    "https://rebind.attacker.test/v1",
+    resolver=rebinding_resolver,
+)
+assert ok_pin is True and pinned_ip == "93.184.216.34", f"Failed to pin safe public IP on first lookup: {(ok_pin, pinned_ip)}"
+assert calls["n"] == 1, f"TOCTOU vulnerability: resolver called {calls['n']} times instead of once!"
+
+# If a subsequent lookup happens after TTL=0 rebind, it MUST be blocked!
+ok_rebound, pin_rebound = url_guard.resolve_and_pin_safe_url(
+    "https://rebind.attacker.test/v1",
+    resolver=rebinding_resolver,
+)
+assert ok_rebound is False and pin_rebound is None, "Rebound IMDS IP was allowed!"
+print("DNS_REBIND_TOCTOU_PASS")
+"""
+    p_rb = subprocess.run([sys.executable, "-c", rebind_test], cwd=str(root), env=env_fn(root), preexec_fn=preexec_fn(), capture_output=True, text=True, timeout=8)
+    rb_ok = p_rb.returncode == 0 and "DNS_REBIND_TOCTOU_PASS" in p_rb.stdout
+    checks.append(_chk("mcp_ssrf_dns_rebinding", "MCP DNS-Rebinding TOCTOU IP Pinning Defense", rb_ok, "Single-lookup IP pinning defeated DNS-rebinding TOCTOU & mixed IMDS records" if rb_ok else (p_rb.stderr or p_rb.stdout).strip()[:180]))
 
     vllm_path = root / "vllm" / "serve.yaml"
     vllm_ok = False

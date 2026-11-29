@@ -51,6 +51,15 @@ def _extract_volume_id(security_profile: list[str]) -> str | None:
     return None
 
 
+def _extract_compute_tier(security_profile: list[str]) -> str:
+    for item in security_profile:
+        if item.startswith("compute-tier="):
+            val = item.split("=", 1)[1].strip()
+            if val in {"tier_a", "tier_b"}:
+                return val
+    return "tier_a"
+
+
 def _record_to_session(rec: StoredSandboxRecord, *, include_token: bool = False) -> SandboxSession:
     return SandboxSession(
         sandbox_id=rec.sandbox_id,
@@ -59,6 +68,7 @@ def _record_to_session(rec: StoredSandboxRecord, *, include_token: bool = False)
         template_id=rec.template_id,  # type: ignore[arg-type]
         module=rec.module_id,
         tier=rec.tier,  # type: ignore[arg-type]
+        compute_tier=_extract_compute_tier(rec.security_profile),  # type: ignore[arg-type]
         status=rec.status,  # type: ignore[arg-type]
         backend=rec.backend,
         fly_machine_id=rec.fly_machine_id,
@@ -166,6 +176,11 @@ class SandboxOrchestratorService:
     def provision(self, req: ProvisionRequest) -> SandboxSession:
         now_check = self._now()
         quota = TIER_QUOTAS[req.tier]
+        if req.compute_tier == "tier_b" and (quota.monthly_tier_b_hours <= 0 or quota.tier_b_memory_mb < 4096):
+            raise QuotaExceededError(
+                f"Tier '{req.tier}' does not include metered Tier-B (4-8 GB) compute hours. "
+                f"Upgrade to Pro (45h Tier A + 15h Tier B) or Enterprise (140h Tier A + 60h Tier B)."
+            )
         active_for_user = [
             r
             for r in self._store.list_running(tenant_id=req.tenant_id, user_id=req.user_id)
@@ -176,6 +191,9 @@ class SandboxOrchestratorService:
                 f"Tier '{req.tier}' allows at most {quota.max_concurrent} concurrent "
                 f"sandbox(es). Terminate an active sandbox before starting a new one."
             )
+
+        effective_cpu = quota.tier_b_cpu_limit if req.compute_tier == "tier_b" else quota.cpu_limit
+        effective_mem = quota.tier_b_memory_mb if req.compute_tier == "tier_b" else quota.memory_mb
 
         template = LAB_TEMPLATES[req.template_id]
         sandbox_id = f"sbx_{secrets.token_hex(8)}"
@@ -212,6 +230,7 @@ class SandboxOrchestratorService:
         if self.runtime.backend_name == "fly":
             start_kwargs["user_id"] = req.user_id
             start_kwargs["persist_volume"] = bool(req.persist_volume and req.tier in {"pro", "enterprise"})
+            start_kwargs["compute_tier"] = req.compute_tier
             if req.region:
                 start_kwargs["region"] = req.region
         start_res = self.runtime.start_sandbox(**start_kwargs)
@@ -275,8 +294,8 @@ class SandboxOrchestratorService:
             vm_secret=vm_secret,
             terminal_token=token,
             terminal_ws_url=f"{self._ws_base_url}/{sandbox_id}",
-            cpu_limit=quota.cpu_limit,
-            memory_mb=quota.memory_mb,
+            cpu_limit=effective_cpu,
+            memory_mb=effective_mem,
             pids_limit=quota.pids_limit,
             blind_fault_armed=fault is not None,
             blind_fault_id=fault.id if fault else None,
@@ -287,7 +306,9 @@ class SandboxOrchestratorService:
             expires_epoch=expires_epoch,
             security_profile=security_profile_summary(
                 template, quota, backend=self.runtime.backend_name
-            ) + ([f"persistent-volume={volume_id}"] if volume_id else []),
+            )
+            + [f"compute-tier={req.compute_tier}"]
+            + ([f"persistent-volume={volume_id}"] if volume_id else []),
         )
         self._store.upsert(rec)
         return _record_to_session(rec, include_token=True)
