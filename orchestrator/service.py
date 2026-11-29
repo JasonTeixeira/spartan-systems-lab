@@ -132,34 +132,42 @@ class SandboxOrchestratorService:
     def reap_expired(self, now_epoch: float | None = None, limit: int = 50) -> list[str]:
         now = self._now() if now_epoch is None else now_epoch
         reaped: list[str] = []
+        claimed_any = False
         with self._reap_lock:
-            list_exp = getattr(self._store, "list_expired", None)
-            candidates = (
-                list_exp(now_epoch=now, limit=limit)
-                if callable(list_exp)
-                else [r for r in self._store.list_running() if now >= r.expires_epoch][:limit]
-            )
-            claim_fn = getattr(self._store, "claim_for_reap", None)
-            for rec in candidates:
-                if now < rec.expires_epoch:
-                    continue
-                if callable(claim_fn):
-                    # Atomic multi-replica CAS claim so two replicas never double-stop the same VM
-                    won = claim_fn(rec.sandbox_id, now_epoch=now)
-                    if not won:
-                        continue
-                else:
-                    rec.status = "expired"
-                    rec.terminal_token = None
-                    self._store.upsert(rec)
-                self.runtime.stop_sandbox(
-                    container_name=rec.container_name,
-                    network_name=rec.network_name,
-                    machine_id=rec.fly_machine_id,
+            try:
+                list_exp = getattr(self._store, "list_expired", None)
+                candidates = (
+                    list_exp(now_epoch=now, limit=limit)
+                    if callable(list_exp)
+                    else [r for r in self._store.list_running() if now >= r.expires_epoch][:limit]
                 )
-                reaped.append(rec.sandbox_id)
-            if reaped:
-                self._invalidate_count_cache()
+                claim_fn = getattr(self._store, "claim_for_reap", None)
+                for rec in candidates:
+                    if now < rec.expires_epoch:
+                        continue
+                    if callable(claim_fn):
+                        # Atomic multi-replica CAS claim so two replicas never double-stop the same VM
+                        won = claim_fn(rec.sandbox_id, now_epoch=now)
+                        if not won:
+                            continue
+                    else:
+                        rec.status = "expired"
+                        rec.terminal_token = None
+                        self._store.upsert(rec)
+                    claimed_any = True
+                    try:
+                        self.runtime.stop_sandbox(
+                            container_name=rec.container_name,
+                            network_name=rec.network_name,
+                            machine_id=rec.fly_machine_id,
+                        )
+                        reaped.append(rec.sandbox_id)
+                    except Exception:
+                        # Isolate per-VM teardown failures so remaining expired sandboxes still reap
+                        continue
+            finally:
+                if claimed_any:
+                    self._invalidate_count_cache()
         return reaped
 
     def active_count(self, *, use_cache: bool = False) -> int:
@@ -393,6 +401,7 @@ class SandboxOrchestratorService:
             rec.status = "expired"
             rec.terminal_token = None
             self._store.upsert(rec)
+            self._invalidate_count_cache()
         return rec
 
     def issue_terminal_token(

@@ -602,3 +602,78 @@ def test_wave1_websocket_origin_validation() -> None:
     )
     assert ls_res.status_code == 200
     assert ls_res.json()["backend"] == "memory"
+
+
+def test_wave1_reaper_isolates_stop_errors_and_lazy_expiry_invalidates_cache() -> None:
+    """Wave 1 hardening: one failing stop_sandbox() never blocks other expired sandboxes, and lazy expiry invalidates /healthz cache."""
+    from orchestrator.models import ProvisionRequest
+    from orchestrator.service import SandboxOrchestratorService
+    from orchestrator.store import InMemorySessionStore
+
+    stopped: list[str] = []
+
+    class _FlakyStopRuntime(MemorySandboxRuntime):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_first = True
+
+        def stop_sandbox(self, *, container_name: str, network_name: str, machine_id: str | None = None) -> None:
+            if self.fail_first:
+                self.fail_first = False
+                raise RuntimeError("transient fly 502")
+            stopped.append(container_name)
+            super().stop_sandbox(container_name=container_name, network_name=network_name, machine_id=machine_id)
+
+    store = InMemorySessionStore()
+    svc = SandboxOrchestratorService(
+        runtime=_FlakyStopRuntime(),
+        signing_secret="wave1-flaky-secret-1234567890",
+        store=store,
+        health_count_cache_ttl_sec=60.0,
+    )
+    s1 = svc.provision(
+        ProvisionRequest(
+            tenant_id="spartan-academy",
+            user_id="reap_u1",
+            template_id="lab1-core-engine",
+            tier="free",
+            arm_blind_chaos=False,
+        )
+    )
+    s2 = svc.provision(
+        ProvisionRequest(
+            tenant_id="spartan-academy",
+            user_id="reap_u2",
+            template_id="lab1-core-engine",
+            tier="free",
+            arm_blind_chaos=False,
+        )
+    )
+    # Prime /healthz count cache
+    assert svc.active_count(use_cache=True) == 2
+
+    reaped = svc.reap_expired(now_epoch=9_999_999_999.0)
+    # s1 failed stop_sandbox, s2 MUST still have been stopped and reaped, and cache invalidated
+    assert len(reaped) == 1
+    assert len(stopped) == 1
+    assert svc.active_count(use_cache=True) == 0
+
+    # Lazy expiry via _require_owned_record() must also invalidate cached active_count
+    s3 = svc.provision(
+        ProvisionRequest(
+            tenant_id="spartan-academy",
+            user_id="lazy_u3",
+            template_id="lab1-core-engine",
+            tier="free",
+            arm_blind_chaos=False,
+        )
+    )
+    assert svc.active_count(use_cache=True) == 1
+    rec3 = store.get(s3.sandbox_id)
+    assert rec3 is not None
+    rec3.expires_epoch = 1  # already expired
+    store.upsert(rec3)
+    got = svc.get_sandbox(sandbox_id=s3.sandbox_id, tenant_id="spartan-academy", user_id="lazy_u3")
+    assert got.status == "expired"
+    assert svc.active_count(use_cache=True) == 0
+    assert s1.sandbox_id != s2.sandbox_id

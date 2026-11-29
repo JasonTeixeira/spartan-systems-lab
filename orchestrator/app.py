@@ -142,11 +142,14 @@ def create_orchestrator_app(
         else:
             resolved_store = InMemorySessionStore()
 
-    resolved_max_global = (
-        max_global_sandboxes
-        if max_global_sandboxes is not None
-        else int(os.environ.get("MAX_GLOBAL_SANDBOXES", "150") or "150")
-    )
+    if max_global_sandboxes is not None:
+        resolved_max_global = max(1, int(max_global_sandboxes))
+    else:
+        raw_max_global = (os.environ.get("MAX_GLOBAL_SANDBOXES") or "150").strip()
+        try:
+            resolved_max_global = max(1, int(raw_max_global))
+        except ValueError:
+            resolved_max_global = 150
     if allowed_ws_origins is not None:
         ws_origin_allowlist = {o.strip().rstrip("/").lower() for o in allowed_ws_origins if o.strip()}
     else:
