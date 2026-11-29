@@ -677,3 +677,27 @@ def test_wave1_reaper_isolates_stop_errors_and_lazy_expiry_invalidates_cache() -
     assert got.status == "expired"
     assert svc.active_count(use_cache=True) == 0
     assert s1.sandbox_id != s2.sandbox_id
+
+
+def test_healthz_degrades_gracefully_when_store_unavailable() -> None:
+    from orchestrator.store import InMemorySessionStore
+
+    class _FailingStore(InMemorySessionStore):
+        def count_running(self, *, now_epoch: float | None = None) -> int:
+            raise RuntimeError("Supabase store HEAD 402: quota exceeded")
+
+    app = create_orchestrator_app(
+        runtime=MemorySandboxRuntime(),
+        api_key="test-key",
+        signing_secret="wave1-degrade-secret-1234567890",
+        store=_FailingStore(),
+        max_global_sandboxes=150,
+    )
+    client = TestClient(app)
+    res = client.get("/healthz")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["status"] == "degraded"
+    assert body["storeHealthy"] is False
+    assert body["activeSandboxes"] is None
+    assert body["maxGlobalSandboxes"] == 150

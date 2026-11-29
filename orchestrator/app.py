@@ -230,12 +230,20 @@ def create_orchestrator_app(
 
     @app.get("/healthz")
     def healthz() -> dict[str, Any]:
+        store_healthy = True
+        active_sandboxes: int | None = None
+        try:
+            active_sandboxes = service.active_count(use_cache=True)
+        except Exception:
+            store_healthy = False
+            active_sandboxes = None
         return {
-            "status": "ok",
+            "status": "ok" if store_healthy else "degraded",
+            "storeHealthy": store_healthy,
             "backend": runtime.backend_name,
             "store": service.store_name,
             "isolation": "kvm-firecracker-microvm" if runtime.backend_name == "fly" else runtime.backend_name,
-            "activeSandboxes": service.active_count(use_cache=True),
+            "activeSandboxes": active_sandboxes,
             "maxGlobalSandboxes": service.max_global_sandboxes,
             "supportedRegions": list(ALLOWED_FLY_REGIONS),
         }
