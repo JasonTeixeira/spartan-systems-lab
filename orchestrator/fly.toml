@@ -11,6 +11,8 @@ primary_region = "iad"
   FLY_SANDBOX_REGION = "iad"
   FLY_SANDBOX_IMAGE = "registry.fly.io/crucible-sandboxes:v14"
   FLY_WARM_POOL_SIZE = "0"
+  MAX_GLOBAL_SANDBOXES = "150"
+  ALLOWED_WS_ORIGINS = "https://crucible.sageideas.dev,https://archos.sageideas.dev"
   SPARTAN_TERMINAL_WS_URL = "wss://crucible-sandbox-orchestrator.fly.dev/v1/sandboxes"
 
 [http_service]

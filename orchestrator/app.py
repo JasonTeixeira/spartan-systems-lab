@@ -102,6 +102,8 @@ def create_orchestrator_app(
     runtime: SandboxRuntime | None = None,
     ws_base_url: str | None = None,
     store: SessionStore | None = None,
+    max_global_sandboxes: int | None = None,
+    allowed_ws_origins: list[str] | None = None,
 ) -> FastAPI:
     resolved_key = (
         api_key
@@ -140,12 +142,43 @@ def create_orchestrator_app(
         else:
             resolved_store = InMemorySessionStore()
 
+    resolved_max_global = (
+        max_global_sandboxes
+        if max_global_sandboxes is not None
+        else int(os.environ.get("MAX_GLOBAL_SANDBOXES", "150") or "150")
+    )
+    if allowed_ws_origins is not None:
+        ws_origin_allowlist = {o.strip().rstrip("/").lower() for o in allowed_ws_origins if o.strip()}
+    else:
+        raw_origins = os.environ.get(
+            "ALLOWED_WS_ORIGINS",
+            "https://crucible.sageideas.dev,https://archos.sageideas.dev",
+        )
+        ws_origin_allowlist = {o.strip().rstrip("/").lower() for o in raw_origins.split(",") if o.strip()}
+
+    def _is_ws_origin_allowed(origin_header: str | None) -> bool:
+        origin = (origin_header or "").strip().rstrip("/").lower()
+        if not origin:
+            # Production browsers always send Origin on WebSocket upgrades; fail-closed in Fly prod.
+            return runtime.backend_name != "fly"
+        if origin in ws_origin_allowlist:
+            return True
+        if runtime.backend_name != "fly" and (
+            origin.startswith("http://localhost:")
+            or origin == "http://localhost"
+            or origin.startswith("http://127.0.0.1:")
+            or origin == "http://127.0.0.1"
+        ):
+            return True
+        return False
+
     service = SandboxOrchestratorService(
         runtime=runtime,
         signing_secret=resolved_secret,
         ws_base_url=ws_base_url
         or os.environ.get("SPARTAN_TERMINAL_WS_URL", "wss://sandbox.sageideas.dev/ws"),
         store=resolved_store,
+        max_global_sandboxes=resolved_max_global,
     )
 
     @contextlib.asynccontextmanager
@@ -199,7 +232,8 @@ def create_orchestrator_app(
             "backend": runtime.backend_name,
             "store": service.store_name,
             "isolation": "kvm-firecracker-microvm" if runtime.backend_name == "fly" else runtime.backend_name,
-            "activeSandboxes": service.active_count(),
+            "activeSandboxes": service.active_count(use_cache=True),
+            "maxGlobalSandboxes": service.max_global_sandboxes,
             "supportedRegions": list(ALLOWED_FLY_REGIONS),
         }
 
@@ -239,7 +273,7 @@ def create_orchestrator_app(
         user_id: str = Query(..., min_length=2, max_length=128),
     ) -> dict[str, Any]:
         items = service.list_user_sandboxes(tenant_id=tenant_id, user_id=user_id)
-        return {"sandboxes": [s.model_dump() for s in items]}
+        return {"sandboxes": [s.model_dump() for s in items], "backend": runtime.backend_name}
 
     @app.get(
         "/v1/sandboxes/{sandbox_id}",
@@ -636,6 +670,9 @@ def create_orchestrator_app(
         sandbox_id: str,
         token: str = Query(default=""),
     ) -> None:
+        if not _is_ws_origin_allowed(websocket.headers.get("origin")):
+            await websocket.close(code=4403)
+            return
         rec = await asyncio.to_thread(
             service.authenticate_terminal_record, sandbox_id=sandbox_id, token=token
         )

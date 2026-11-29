@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hmac
 import secrets
+import threading
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -97,6 +98,8 @@ class SandboxOrchestratorService:
         signing_secret: str,
         ws_base_url: str = "wss://sandbox.sageideas.dev/ws",
         store: SessionStore | None = None,
+        max_global_sandboxes: int = 150,
+        health_count_cache_ttl_sec: float = 5.0,
     ) -> None:
         if len(signing_secret) < 16:
             raise ValueError("signing_secret must be at least 16 characters")
@@ -104,39 +107,74 @@ class SandboxOrchestratorService:
         self._signing_secret = signing_secret
         self._ws_base_url = ws_base_url.rstrip("/")
         self._store: SessionStore = store or InMemorySessionStore()
+        self._max_global_sandboxes = max(1, int(max_global_sandboxes))
+        self._health_count_cache_ttl_sec = max(0.0, float(health_count_cache_ttl_sec))
+        self._provision_lock = threading.Lock()
+        self._reap_lock = threading.Lock()
+        self._inflight_global = 0
+        self._inflight_per_user: dict[tuple[str, str], int] = {}
+        self._count_cache: tuple[float, int] | None = None
 
     @property
     def store_name(self) -> str:
         return getattr(self._store, "store_name", "memory")
 
+    @property
+    def max_global_sandboxes(self) -> int:
+        return self._max_global_sandboxes
+
     def _now(self) -> float:
         return time.time()
+
+    def _invalidate_count_cache(self) -> None:
+        self._count_cache = None
 
     def reap_expired(self, now_epoch: float | None = None, limit: int = 50) -> list[str]:
         now = self._now() if now_epoch is None else now_epoch
         reaped: list[str] = []
-        list_exp = getattr(self._store, "list_expired", None)
-        candidates = (
-            list_exp(now_epoch=now, limit=limit)
-            if callable(list_exp)
-            else [r for r in self._store.list_running() if now >= r.expires_epoch][:limit]
-        )
-        for rec in candidates:
-            if now >= rec.expires_epoch:
+        with self._reap_lock:
+            list_exp = getattr(self._store, "list_expired", None)
+            candidates = (
+                list_exp(now_epoch=now, limit=limit)
+                if callable(list_exp)
+                else [r for r in self._store.list_running() if now >= r.expires_epoch][:limit]
+            )
+            claim_fn = getattr(self._store, "claim_for_reap", None)
+            for rec in candidates:
+                if now < rec.expires_epoch:
+                    continue
+                if callable(claim_fn):
+                    # Atomic multi-replica CAS claim so two replicas never double-stop the same VM
+                    won = claim_fn(rec.sandbox_id, now_epoch=now)
+                    if not won:
+                        continue
+                else:
+                    rec.status = "expired"
+                    rec.terminal_token = None
+                    self._store.upsert(rec)
                 self.runtime.stop_sandbox(
                     container_name=rec.container_name,
                     network_name=rec.network_name,
                     machine_id=rec.fly_machine_id,
                 )
-                rec.status = "expired"
-                rec.terminal_token = None
-                self._store.upsert(rec)
                 reaped.append(rec.sandbox_id)
+            if reaped:
+                self._invalidate_count_cache()
         return reaped
 
-    def active_count(self) -> int:
+    def active_count(self, *, use_cache: bool = False) -> int:
         now = self._now()
-        return sum(1 for r in self._store.list_running() if now < r.expires_epoch)
+        if use_cache and self._count_cache is not None:
+            cached_at, cached_val = self._count_cache
+            if (now - cached_at) < self._health_count_cache_ttl_sec:
+                return cached_val
+        count_fn = getattr(self._store, "count_running", None)
+        if callable(count_fn):
+            total = int(count_fn(now_epoch=now))
+        else:
+            total = sum(1 for r in self._store.list_running() if now < r.expires_epoch)
+        self._count_cache = (now, total)
+        return total
 
     def authenticate_terminal_record(
         self, *, sandbox_id: str, token: str
@@ -181,17 +219,41 @@ class SandboxOrchestratorService:
                 f"Tier '{req.tier}' does not include metered Tier-B (4-8 GB) compute hours. "
                 f"Upgrade to Pro (45h Tier A + 15h Tier B) or Enterprise (140h Tier A + 60h Tier B)."
             )
-        active_for_user = [
-            r
-            for r in self._store.list_running(tenant_id=req.tenant_id, user_id=req.user_id)
-            if now_check < r.expires_epoch
-        ]
-        if len(active_for_user) >= quota.max_concurrent:
-            raise QuotaExceededError(
-                f"Tier '{req.tier}' allows at most {quota.max_concurrent} concurrent "
-                f"sandbox(es). Terminate an active sandbox before starting a new one."
-            )
 
+        user_key = (req.tenant_id, req.user_id)
+        with self._provision_lock:
+            current_global = self.active_count(use_cache=False) + self._inflight_global
+            if current_global >= self._max_global_sandboxes:
+                raise QuotaExceededError(
+                    f"Global sandbox fleet capacity reached ({self._max_global_sandboxes} active MicroVMs). "
+                    f"Please retry in a moment."
+                )
+            active_for_user = [
+                r
+                for r in self._store.list_running(tenant_id=req.tenant_id, user_id=req.user_id)
+                if now_check < r.expires_epoch
+            ]
+            inflight_user = self._inflight_per_user.get(user_key, 0)
+            if len(active_for_user) + inflight_user >= quota.max_concurrent:
+                raise QuotaExceededError(
+                    f"Tier '{req.tier}' allows at most {quota.max_concurrent} concurrent "
+                    f"sandbox(es). Terminate an active sandbox before starting a new one."
+                )
+            self._inflight_global += 1
+            self._inflight_per_user[user_key] = inflight_user + 1
+
+        try:
+            return self._provision_reserved(req=req, quota=quota)
+        finally:
+            with self._provision_lock:
+                self._inflight_global = max(0, self._inflight_global - 1)
+                rem = self._inflight_per_user.get(user_key, 1) - 1
+                if rem <= 0:
+                    self._inflight_per_user.pop(user_key, None)
+                else:
+                    self._inflight_per_user[user_key] = rem
+
+    def _provision_reserved(self, *, req: ProvisionRequest, quota: Any) -> SandboxSession:
         effective_cpu = quota.tier_b_cpu_limit if req.compute_tier == "tier_b" else quota.cpu_limit
         effective_mem = quota.tier_b_memory_mb if req.compute_tier == "tier_b" else quota.memory_mb
 
@@ -311,6 +373,7 @@ class SandboxOrchestratorService:
             + ([f"persistent-volume={volume_id}"] if volume_id else []),
         )
         self._store.upsert(rec)
+        self._invalidate_count_cache()
         return _record_to_session(rec, include_token=True)
 
     def _require_owned_record(
@@ -796,6 +859,7 @@ class SandboxOrchestratorService:
             rec.status = "terminated"
             rec.terminal_token = None
             self._store.upsert(rec)
+            self._invalidate_count_cache()
         return _record_to_session(rec, include_token=False)
 
     def admin_force_terminate(self, *, sandbox_id: str) -> SandboxSession:
@@ -811,4 +875,5 @@ class SandboxOrchestratorService:
             rec.status = "terminated"
             rec.terminal_token = None
             self._store.upsert(rec)
+            self._invalidate_count_cache()
         return _record_to_session(rec, include_token=False)

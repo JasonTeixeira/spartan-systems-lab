@@ -393,3 +393,212 @@ def test_sprint_m4_m5_multiregion_preview_allowlist_steps_and_moto(tmp_path) -> 
     provision_workspace(lab9_root, "lab9-iac-iam", "sbx_m5_l9", arm_fault=False)
     assert (lab9_root / "terraform" / "local_aws_demo.py").exists()
     assert (lab9_root / "bin" / "start-local-aws").exists()
+
+
+def test_wave1_healthz_head_count_exact_and_no_select_star(monkeypatch) -> None:
+    """Wave 1 (P0-5): /healthz uses HEAD Prefer:count=exact + short cache, never SELECT *."""
+    import urllib.request
+    from orchestrator.store import InMemorySessionStore, SupabaseSessionStore
+
+    # 1. Verify SupabaseSessionStore.count_running uses HEAD + Prefer: count=exact + select=sandbox_id
+    captured: list[dict[str, object]] = []
+
+    class _FakeHeadResp:
+        def __init__(self) -> None:
+            self.headers = {"Content-Range": "0-0/17"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _fake_urlopen(req, timeout=8):
+        captured.append(
+            {
+                "method": req.get_method(),
+                "url": req.full_url,
+                "prefer": req.get_header("Prefer"),
+            }
+        )
+        return _FakeHeadResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    sb_store = SupabaseSessionStore(supabase_url="https://demo.supabase.co", service_role_key="svc_key_123")
+    count = sb_store.count_running(now_epoch=1_700_000_000.0)
+    assert count == 17
+    assert len(captured) == 1
+    assert captured[0]["method"] == "HEAD"
+    assert captured[0]["prefer"] == "count=exact"
+    assert "select=sandbox_id" in str(captured[0]["url"])
+    assert "select=%2A" not in str(captured[0]["url"])
+
+    # 2. Verify /healthz calls count_running (cached) and NEVER calls list_running()
+    class _SpyStore(InMemorySessionStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.list_running_calls = 0
+            self.count_running_calls = 0
+
+        def list_running(self, *, tenant_id=None, user_id=None):
+            self.list_running_calls += 1
+            return super().list_running(tenant_id=tenant_id, user_id=user_id)
+
+        def count_running(self, *, now_epoch=None) -> int:
+            self.count_running_calls += 1
+            return super().count_running(now_epoch=now_epoch)
+
+    spy = _SpyStore()
+    app = create_orchestrator_app(
+        api_key="wave1-key",
+        signing_secret="wave1-signing-secret-1234567890",
+        runtime=MemorySandboxRuntime(),
+        store=spy,
+        max_global_sandboxes=42,
+    )
+    client = TestClient(app)
+    for _ in range(5):
+        r = client.get("/healthz")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["activeSandboxes"] == 0
+        assert body["maxGlobalSandboxes"] == 42
+    assert spy.list_running_calls == 0
+    assert spy.count_running_calls == 1  # Cached across rapid /healthz probes
+
+
+def test_wave1_max_global_sandboxes_concurrent_burst() -> None:
+    """Wave 1 (P0-5): MAX_GLOBAL_SANDBOXES enforces hard fleet cap under concurrent bursts."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    app = create_orchestrator_app(
+        api_key="wave1-burst-key",
+        signing_secret="wave1-signing-secret-1234567890",
+        runtime=MemorySandboxRuntime(),
+        max_global_sandboxes=3,
+    )
+    client = TestClient(app)
+
+    def _attempt(idx: int) -> int:
+        res = client.post(
+            "/v1/sandboxes",
+            headers={"x-spartan-orchestrator-key": "wave1-burst-key"},
+            json={
+                "tenant_id": "spartan-academy",
+                "user_id": f"burst_user_{idx}",
+                "template_id": "lab0-free-range",
+                "tier": "pro",
+                "arm_blind_chaos": False,
+            },
+        )
+        return res.status_code
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        statuses = list(pool.map(_attempt, range(12)))
+
+    assert statuses.count(200) == 3
+    assert statuses.count(429) == 9
+    assert client.get("/healthz").json()["activeSandboxes"] == 3
+
+
+def test_wave1_reaper_cas_claim_prevents_double_stop() -> None:
+    """Wave 1 (P0-5): Multi-replica reaper CAS claim stops each expired sandbox exactly once."""
+    from concurrent.futures import ThreadPoolExecutor
+    from orchestrator.models import ProvisionRequest
+    from orchestrator.service import SandboxOrchestratorService
+    from orchestrator.store import InMemorySessionStore
+
+    stop_calls: list[str] = []
+
+    class _CountingRuntime(MemorySandboxRuntime):
+        def stop_sandbox(self, *, container_name: str, network_name: str, machine_id: str | None = None) -> None:
+            stop_calls.append(container_name)
+            super().stop_sandbox(container_name=container_name, network_name=network_name, machine_id=machine_id)
+
+    shared_store = InMemorySessionStore()
+    rt = _CountingRuntime()
+    replica_a = SandboxOrchestratorService(
+        runtime=rt,
+        signing_secret="wave1-reaper-secret-1234567890",
+        store=shared_store,
+    )
+    replica_b = SandboxOrchestratorService(
+        runtime=rt,
+        signing_secret="wave1-reaper-secret-1234567890",
+        store=shared_store,
+    )
+    sess = replica_a.provision(
+        ProvisionRequest(
+            tenant_id="spartan-academy",
+            user_id="exp_user",
+            template_id="lab1-core-engine",
+            tier="free",
+            arm_blind_chaos=False,
+        )
+    )
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(
+            pool.map(
+                lambda svc: svc.reap_expired(now_epoch=9_999_999_999.0),
+                [replica_a, replica_b, replica_a, replica_b],
+            )
+        )
+
+    total_reaped = [sid for batch in results for sid in batch]
+    assert total_reaped == [sess.sandbox_id]
+    assert len(stop_calls) == 1
+
+
+def test_wave1_websocket_origin_validation() -> None:
+    """Wave 1 (P0-5): Terminal WebSocket rejects untrusted Origin headers (4403) and allows Crucible."""
+    from starlette.websockets import WebSocketDisconnect
+
+    app = create_orchestrator_app(
+        api_key="wave1-ws-key",
+        signing_secret="wave1-ws-secret-1234567890",
+        runtime=MemorySandboxRuntime(),
+        allowed_ws_origins=["https://crucible.sageideas.dev", "https://archos.sageideas.dev"],
+    )
+    client = TestClient(app)
+    prov = client.post(
+        "/v1/sandboxes",
+        headers={"x-spartan-orchestrator-key": "wave1-ws-key"},
+        json={
+            "tenant_id": "spartan-academy",
+            "user_id": "ws_user",
+            "template_id": "lab1-core-engine",
+            "tier": "pro",
+            "arm_blind_chaos": False,
+        },
+    ).json()
+    sid = prov["sandbox_id"]
+    token = prov["terminal_token"]
+
+    # Untrusted cross-origin MUST be rejected with 4403
+    rejected_code = None
+    try:
+        with client.websocket_connect(
+            f"/v1/sandboxes/{sid}/terminal?token={token}",
+            headers={"Origin": "https://evil-attacker.example"},
+        ):
+            pass
+    except WebSocketDisconnect as exc:
+        rejected_code = exc.code
+    assert rejected_code == 4403
+
+    # Allowed Crucible origin connects cleanly
+    with client.websocket_connect(
+        f"/v1/sandboxes/{sid}/terminal?token={token}",
+        headers={"Origin": "https://crucible.sageideas.dev"},
+    ) as ws:
+        banner = ws.receive_text()
+        assert "CRUCIBLE" in banner or "sandbox" in banner.lower() or len(banner) > 0
+
+    # GET /v1/sandboxes also returns backend so Crucible skips per-user /healthz
+    ls_res = client.get(
+        "/v1/sandboxes?tenant_id=spartan-academy&user_id=ws_user",
+        headers={"x-spartan-orchestrator-key": "wave1-ws-key"},
+    )
+    assert ls_res.status_code == 200
+    assert ls_res.json()["backend"] == "memory"

@@ -9,6 +9,7 @@ Falls back to `InMemorySessionStore` automatically in local development and unit
 from __future__ import annotations
 
 import json
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -125,7 +126,9 @@ class SessionStore(Protocol):
     def list_running(
         self, *, tenant_id: str | None = None, user_id: str | None = None
     ) -> list[StoredSandboxRecord]: ...
+    def count_running(self, *, now_epoch: float | None = None) -> int: ...
     def list_expired(self, *, now_epoch: float, limit: int = 50) -> list[StoredSandboxRecord]: ...
+    def claim_for_reap(self, sandbox_id: str, *, now_epoch: float) -> bool: ...
 
 
 class InMemorySessionStore:
@@ -133,18 +136,23 @@ class InMemorySessionStore:
 
     def __init__(self) -> None:
         self._items: dict[str, StoredSandboxRecord] = {}
+        self._lock = threading.Lock()
 
     def upsert(self, record: StoredSandboxRecord) -> None:
-        self._items[record.sandbox_id] = record
+        with self._lock:
+            self._items[record.sandbox_id] = record
 
     def get(self, sandbox_id: str) -> StoredSandboxRecord | None:
-        return self._items.get(sandbox_id)
+        with self._lock:
+            return self._items.get(sandbox_id)
 
     def list_running(
         self, *, tenant_id: str | None = None, user_id: str | None = None
     ) -> list[StoredSandboxRecord]:
         out: list[StoredSandboxRecord] = []
-        for rec in self._items.values():
+        with self._lock:
+            values = list(self._items.values())
+        for rec in values:
             if rec.status != "running":
                 continue
             if tenant_id is not None and rec.tenant_id != tenant_id:
@@ -154,14 +162,33 @@ class InMemorySessionStore:
             out.append(rec)
         return out
 
+    def count_running(self, *, now_epoch: float | None = None) -> int:
+        with self._lock:
+            return sum(
+                1
+                for rec in self._items.values()
+                if rec.status == "running" and (now_epoch is None or now_epoch < rec.expires_epoch)
+            )
+
     def list_expired(self, *, now_epoch: float, limit: int = 50) -> list[StoredSandboxRecord]:
         out: list[StoredSandboxRecord] = []
-        for rec in self._items.values():
+        with self._lock:
+            values = list(self._items.values())
+        for rec in values:
             if rec.status == "running" and now_epoch >= rec.expires_epoch:
                 out.append(rec)
                 if len(out) >= limit:
                     break
         return out
+
+    def claim_for_reap(self, sandbox_id: str, *, now_epoch: float) -> bool:
+        with self._lock:
+            rec = self._items.get(sandbox_id)
+            if rec is None or rec.status != "running" or now_epoch < rec.expires_epoch:
+                return False
+            rec.status = "expired"
+            rec.terminal_token = None
+            return True
 
 
 class SupabaseSessionStore:
@@ -228,6 +255,31 @@ class SupabaseSessionStore:
             return []
         return [StoredSandboxRecord.from_row(r) for r in rows]
 
+    def count_running(self, *, now_epoch: float | None = None) -> int:
+        """Fast HEAD + Prefer: count=exact query (transfers 0 rows, never SELECT *)."""
+        params: dict[str, str] = {"status": "eq.running", "select": "sandbox_id"}
+        if now_epoch is not None:
+            params["expires_epoch"] = f"gt.{int(now_epoch)}"
+        qs = urllib.parse.urlencode(params)
+        url = f"{self._base}?{qs}"
+        headers = {
+            "apikey": self._key,
+            "Authorization": f"Bearer {self._key}",
+            "Prefer": "count=exact",
+        }
+        req = urllib.request.Request(url, method="HEAD", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:  # noqa: S310
+                content_range = str(resp.headers.get("Content-Range") or "")
+                if "/" in content_range:
+                    total_str = content_range.rsplit("/", 1)[-1].strip()
+                    if total_str.isdigit():
+                        return int(total_str)
+                return 0
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"Supabase store HEAD {exc.code}: {detail[:240]}") from None
+
     def list_expired(self, *, now_epoch: float, limit: int = 50) -> list[StoredSandboxRecord]:
         params = {
             "status": "eq.running",
@@ -241,3 +293,21 @@ class SupabaseSessionStore:
         if not isinstance(rows, list):
             return []
         return [StoredSandboxRecord.from_row(r) for r in rows]
+
+    def claim_for_reap(self, sandbox_id: str, *, now_epoch: float) -> bool:
+        """Atomic multi-replica CAS claim: only 1 replica wins status=running -> expired."""
+        qs = urllib.parse.urlencode(
+            {
+                "sandbox_id": f"eq.{sandbox_id}",
+                "status": "eq.running",
+                "expires_epoch": f"lte.{int(now_epoch)}",
+                "select": "sandbox_id",
+            }
+        )
+        rows = self._request(
+            "PATCH",
+            query=f"?{qs}",
+            body={"status": "expired", "terminal_token": None},
+            prefer="return=representation",
+        )
+        return isinstance(rows, list) and len(rows) > 0
