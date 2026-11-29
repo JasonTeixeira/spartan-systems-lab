@@ -98,7 +98,7 @@ class LabTemplateSpec(BaseModel):
     default_shell: str = "/bin/bash"
 
 
-SANDBOX_IMAGE = "registry.fly.io/crucible-sandboxes:v13"
+SANDBOX_IMAGE = "registry.fly.io/crucible-sandboxes:v14"
 
 LAB_TEMPLATES: dict[LabTemplateId, LabTemplateSpec] = {
     "lab0-free-range": LabTemplateSpec(
