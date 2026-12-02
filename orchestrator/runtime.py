@@ -678,7 +678,7 @@ class FlyMachinesRuntime:
             return
         # Wait for Fly Machine to reach `started` state cleanly first (avoids premature DNS/TCP timeouts)
         if self.http_sender is None:
-            wait_qs = f"state=started&timeout=25" + (f"&instance_id={instance_id}" if instance_id else "")
+            wait_qs = "state=started&timeout=25" + (f"&instance_id={instance_id}" if instance_id else "")
             try:
                 self._request("GET", f"/apps/{self.app_name}/machines/{machine_id}/wait?{wait_qs}", timeout=30.0)
             except RuntimeError:
@@ -711,7 +711,7 @@ class FlyMachinesRuntime:
         if not self.api_token and self.http_sender is None:
             return None
         target_region = (region or self.region or "iad").strip().lower()
-        digest = hashlib.sha256(f"{tenant_id}:{user_id}:{target_region}".encode("utf-8")).hexdigest()[:12]
+        digest = hashlib.sha256(f"{tenant_id}:{user_id}:{target_region}".encode()).hexdigest()[:12]
         vol_name = f"crucible_u_{digest}"
         try:
             st, existing = self._request("GET", f"/apps/{self.app_name}/volumes", timeout=12.0)

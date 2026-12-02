@@ -21,10 +21,11 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 try:
     import yaml  # type: ignore[import-untyped]
@@ -32,28 +33,24 @@ except Exception:  # pragma: no cover
     yaml = None
 
 try:
-    import psycopg  # type: ignore[import-untyped]
+    import psycopg as _psycopg  # type: ignore[import-untyped]
+
+    psycopg: Any = _psycopg
 except Exception:  # pragma: no cover
     psycopg = None
 
 
 try:
-    from build_projects import (  # type: ignore[import-not-found]
-        list_build_projects,
-        run_project_stage_tests,
-        scaffold_project_workspace,
-    )
-    from fullstack_projects import (  # type: ignore[import-not-found]
-        FULLSTACK_PROJECTS,
-        list_fullstack_projects,
-        run_fullstack_project_tests,
-        scaffold_fullstack_project,
-    )
     from ai_projects import (  # type: ignore[import-not-found]
         AI_PROJECTS,
         list_ai_projects,
         run_ai_project_tests,
         scaffold_ai_project,
+    )
+    from build_projects import (  # type: ignore[import-not-found]
+        list_build_projects,  # noqa: F401
+        run_project_stage_tests,
+        scaffold_project_workspace,
     )
     from data_projects import (  # type: ignore[import-not-found]
         DATA_PROJECTS,
@@ -61,23 +58,25 @@ try:
         run_data_project_tests,
         scaffold_data_project,
     )
-except ImportError:
-    from orchestrator.build_projects import (
-        list_build_projects,
-        run_project_stage_tests,
-        scaffold_project_workspace,
-    )
-    from orchestrator.fullstack_projects import (
+    from fullstack_projects import (  # type: ignore[import-not-found]
         FULLSTACK_PROJECTS,
         list_fullstack_projects,
         run_fullstack_project_tests,
         scaffold_fullstack_project,
     )
+except ImportError:
     from orchestrator.ai_projects import (
         AI_PROJECTS,
         list_ai_projects,
         run_ai_project_tests,
         scaffold_ai_project,
+    )
+    from orchestrator.build_projects import (
+        list_build_projects as list_build_projects,
+    )
+    from orchestrator.build_projects import (
+        run_project_stage_tests,
+        scaffold_project_workspace,
     )
     from orchestrator.data_projects import (
         DATA_PROJECTS,
@@ -85,12 +84,18 @@ except ImportError:
         run_data_project_tests,
         scaffold_data_project,
     )
+    from orchestrator.fullstack_projects import (
+        FULLSTACK_PROJECTS,
+        list_fullstack_projects,
+        run_fullstack_project_tests,
+        scaffold_fullstack_project,
+    )
 
 try:
     from scenarios_expanded import (  # type: ignore[import-not-found]
         LAB_SCENARIO_CATALOG,
         get_scenario_spec,
-        list_all_scenarios,
+        list_all_scenarios,  # noqa: F401
         seed_lab7,
         seed_lab8,
         seed_lab9,
@@ -104,7 +109,6 @@ except ImportError:
     from orchestrator.scenarios_expanded import (
         LAB_SCENARIO_CATALOG,
         get_scenario_spec,
-        list_all_scenarios,
         seed_lab7,
         seed_lab8,
         seed_lab9,
@@ -113,6 +117,9 @@ except ImportError:
         verify_lab8,
         verify_lab9,
         verify_lab10,
+    )
+    from orchestrator.scenarios_expanded import (
+        list_all_scenarios as list_all_scenarios,
     )
 
 
@@ -216,7 +223,7 @@ def _scrubbed_subprocess_env(cwd: Path) -> dict[str, str]:
     }
 
 
-def _unprivileged_preexec():
+def _unprivileged_preexec() -> Callable[[], None]:
     ids = _operator_ids() if os.geteuid() == 0 else None
 
     def _fn() -> None:
@@ -1771,22 +1778,22 @@ def list_all_domain_projects() -> list[dict[str, Any]]:
 
 def scaffold_workspace_project(root: Path, project_id: str, *, use_reference: bool = False) -> dict[str, Any]:
     if project_id in FULLSTACK_PROJECTS:
-        return scaffold_fullstack_project(root, project_id, use_reference=use_reference)
+        return cast(dict[str, Any], scaffold_fullstack_project(root, project_id, use_reference=use_reference))
     if project_id in AI_PROJECTS:
-        return scaffold_ai_project(root, project_id, use_reference=use_reference)
+        return cast(dict[str, Any], scaffold_ai_project(root, project_id, use_reference=use_reference))
     if project_id in DATA_PROJECTS:
-        return scaffold_data_project(root, project_id, use_reference=use_reference)
-    return scaffold_project_workspace(root, project_id, use_reference=use_reference)
+        return cast(dict[str, Any], scaffold_data_project(root, project_id, use_reference=use_reference))
+    return cast(dict[str, Any], scaffold_project_workspace(root, project_id, use_reference=use_reference))
 
 
 def test_workspace_project(root: Path, project_id: str) -> dict[str, Any]:
     if project_id in FULLSTACK_PROJECTS:
-        return run_fullstack_project_tests(root, project_id, _scrubbed_subprocess_env, _unprivileged_preexec)
+        return cast(dict[str, Any], run_fullstack_project_tests(root, project_id, _scrubbed_subprocess_env, _unprivileged_preexec))
     if project_id in AI_PROJECTS:
-        return run_ai_project_tests(root, project_id, _scrubbed_subprocess_env, _unprivileged_preexec)
+        return cast(dict[str, Any], run_ai_project_tests(root, project_id, _scrubbed_subprocess_env, _unprivileged_preexec))
     if project_id in DATA_PROJECTS:
-        return run_data_project_tests(root, project_id, _scrubbed_subprocess_env, _unprivileged_preexec)
-    return run_project_stage_tests(root, project_id, _scrubbed_subprocess_env, _unprivileged_preexec)
+        return cast(dict[str, Any], run_data_project_tests(root, project_id, _scrubbed_subprocess_env, _unprivileged_preexec))
+    return cast(dict[str, Any], run_project_stage_tests(root, project_id, _scrubbed_subprocess_env, _unprivileged_preexec))
 
 
 # ---------------------------------------------------------------------------
@@ -1882,7 +1889,7 @@ def _verify_lab1_extra_guards(root: Path) -> list[dict[str, Any]]:
             s = line.strip()
             if s and not s.startswith("#") and "=" in s:
                 k, v = s.split("=", 1)
-                kv[k.strip()] = v.strip().rstrip("MBmbmsMS")
+                kv[k.strip()] = re.sub(r"(?:MB|ms)$", "", v.strip(), flags=re.IGNORECASE)
         if "lock_timeout" in kv:
             try:
                 lt = int(float(kv.get("lock_timeout", "0")))
@@ -2005,18 +2012,18 @@ def _verify_lab1_checks(root: Path) -> tuple[bool, str, list[dict[str, Any]]]:
     idx_ok = False
     plan = ""
     if db_path.exists():
-        conn = sqlite3.connect(str(db_path))
+        sq_conn = sqlite3.connect(str(db_path))
         try:
             plan = " ".join(
                 str(r)
-                for r in conn.execute(
+                for r in sq_conn.execute(
                     "EXPLAIN QUERY PLAN SELECT id, amount_cents FROM orders "
                     "WHERE tenant_id='tenant_07' ORDER BY created_at DESC LIMIT 25"
                 ).fetchall()
             )
             idx_ok = "SEARCH" in plan.upper()
         finally:
-            conn.close()
+            sq_conn.close()
     checks.append(
         _chk(
             "pg_index",
@@ -2102,7 +2109,7 @@ def _verify_lab2_checks(root: Path) -> tuple[bool, str, list[dict[str, Any]]]:
 
     sec_path = root / "nginx" / "security.conf"
     if sec_path.exists():
-        sec_lines = [l.strip() for l in sec_path.read_text(encoding="utf-8").splitlines() if l.strip() and not l.strip().startswith("#")]
+        sec_lines = [line.strip() for line in sec_path.read_text(encoding="utf-8").splitlines() if line.strip() and not line.strip().startswith("#")]
         sec_body = "\n".join(sec_lines)
         has_weak_tls = bool(re.search(r"\bTLSv1(?:\.0|\.1)?(?:\s|;|$)", sec_body))
         has_modern_tls = bool(re.search(r"\bTLSv1\.[23]\b", sec_body))
@@ -2121,9 +2128,9 @@ def _verify_lab2_checks(root: Path) -> tuple[bool, str, list[dict[str, Any]]]:
 
     up_path = root / "nginx" / "upload.conf"
     if up_path.exists():
-        up_lines = [l.strip() for l in up_path.read_text(encoding="utf-8").splitlines() if l.strip() and not l.strip().startswith("#")]
+        up_lines = [line.strip() for line in up_path.read_text(encoding="utf-8").splitlines() if line.strip() and not line.strip().startswith("#")]
         up_body = "\n".join(up_lines)
-        body_mb = 0
+        body_mb: float = 0.0
         m_body = re.search(r"client_max_body_size\s+(\d+)([kmgKMG]?)", up_body)
         if m_body:
             val = int(m_body.group(1))
@@ -2272,8 +2279,8 @@ def _verify_lab3_checks(root: Path) -> tuple[bool, str, list[dict[str, Any]]]:
         clean_detail = "curated.jsonl / dlq.jsonl missing"
         count_detail = "Not evaluated"
         if exec_ok and curated_path.exists() and dlq_path.exists():
-            curated = [json.loads(l) for l in curated_path.read_text(encoding="utf-8").splitlines() if l.strip()]
-            dlq = [json.loads(l) for l in dlq_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+            curated = [json.loads(line) for line in curated_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            dlq = [json.loads(line) for line in dlq_path.read_text(encoding="utf-8").splitlines() if line.strip()]
             clean_ok = not any(not (isinstance(r.get("tenant_id"), str) and r["tenant_id"].strip()) for r in curated)
             clean_detail = "0 poisoned rows in curated.jsonl" if clean_ok else "curated.jsonl still contains NULL/blank tenant_id rows!"
             curated_ids = [r.get("event_id") for r in curated]
@@ -2281,14 +2288,14 @@ def _verify_lab3_checks(root: Path) -> tuple[bool, str, list[dict[str, Any]]]:
             expected_dlq = 5 if dedup_required else 3
             count_ok = len(curated) == 3 and (len(dlq) == expected_dlq if not dedup_required else unique_ok)
             count_detail = (
-                f"3 unique clean curated, duplicates & poisoned quarantined"
+                "3 unique clean curated, duplicates & poisoned quarantined"
                 if (count_ok and unique_ok)
                 else f"Expected 3 unique curated rows (dedup_required={dedup_required}), got curated={len(curated)} unique={len(set(curated_ids))} dlq={len(dlq)}"
             )
         checks.append(_chk("wap_quarantine", "Zero Poisoned Rows Published", clean_ok, clean_detail))
         checks.append(_chk("wap_counts", "Hidden Adversarial Audit Split", count_ok, count_detail))
         if dedup_required:
-            dedup_pass = bool(exec_ok and curated_path.exists() and len([json.loads(l).get("event_id") for l in curated_path.read_text(encoding="utf-8").splitlines() if l.strip()]) == len(set(json.loads(l).get("event_id") for l in curated_path.read_text(encoding="utf-8").splitlines() if l.strip())) == 3)
+            dedup_pass = bool(exec_ok and curated_path.exists() and len([json.loads(line).get("event_id") for line in curated_path.read_text(encoding="utf-8").splitlines() if line.strip()]) == len(set(json.loads(line).get("event_id") for line in curated_path.read_text(encoding="utf-8").splitlines() if line.strip())) == 3)
             checks.append(_chk("wap_dedup", "Idempotent event_id Deduplication", dedup_pass, "0 duplicate event_ids in curated.jsonl" if dedup_pass else "Duplicate event_ids leaked into curated.jsonl!"))
 
     # Real DuckDB Point-in-Time ASOF Join audit (executes real DuckDB in Firecracker v5; strict SQL check fallback on hosts without duckdb)
@@ -2773,7 +2780,7 @@ def verify_workspace_checks(root: Path, template_id: str) -> tuple[bool, str, li
     fn = verifiers.get(template_id)
     if fn is None:
         return False, f"unknown template {template_id}", []
-    return fn(root)
+    return cast(tuple[bool, str, list[dict[str, Any]]], fn(root))
 
 
 def verify_workspace_sla(root: Path, template_id: str) -> tuple[bool, str]:

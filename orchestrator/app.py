@@ -17,6 +17,7 @@ import sys
 import termios
 import time
 import urllib.parse
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +26,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from orchestrator.build_projects import list_build_projects
-from orchestrator.grader import list_all_domain_projects
-from orchestrator.grader import list_all_scenarios
+from orchestrator.grader import list_all_domain_projects, list_all_scenarios
 from orchestrator.models import (
     ALLOWED_FLY_REGIONS,
     LAB_TEMPLATES,
@@ -185,7 +185,7 @@ def create_orchestrator_app(
     )
 
     @contextlib.asynccontextmanager
-    async def _lifespan(_app: FastAPI):
+    async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         stop_event = asyncio.Event()
 
         async def _reaper_worker() -> None:
@@ -193,7 +193,7 @@ def create_orchestrator_app(
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=30.0)
                     break
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     with contextlib.suppress(Exception):
                         await asyncio.to_thread(service.reap_expired)
 
@@ -336,7 +336,8 @@ def create_orchestrator_app(
             raise HTTPException(status_code=403, detail=str(exc)) from None
         prom_text = snap.get("prometheus_text")
         if not isinstance(prom_text, str) or not prom_text.strip():
-            tel = snap.get("telemetry") if isinstance(snap.get("telemetry"), dict) else {}
+            raw_tel = snap.get("telemetry")
+            tel: dict[str, Any] = raw_tel if isinstance(raw_tel, dict) else {}
             prom_text = (
                 "# HELP crucible_sla_latency_ms End-to-end SLA probe latency in milliseconds\n"
                 "# TYPE crucible_sla_latency_ms gauge\n"

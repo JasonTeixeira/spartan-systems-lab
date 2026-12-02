@@ -276,7 +276,11 @@ def test_new_domain_project_harnesses_fullstack_ai_and_data() -> None:
 
 
 def test_unified_workspace_project_router_handles_all_14_projects() -> None:
-    from orchestrator.grader import list_all_domain_projects, scaffold_workspace_project, test_workspace_project
+    from orchestrator.grader import (
+        list_all_domain_projects,
+        scaffold_workspace_project,
+        test_workspace_project,
+    )
 
     doms = list_all_domain_projects()
     assert len(doms) == 6

@@ -1,6 +1,8 @@
 """Security, quota, isolation & lifecycle tests for the Cloud Sandbox Orchestrator."""
 from __future__ import annotations
 
+from typing import Any
+
 from fastapi.testclient import TestClient
 
 from orchestrator.app import create_orchestrator_app
@@ -230,20 +232,21 @@ def test_fly_machines_runtime_boots_probes_and_destroys_firecracker_vm() -> None
     assert any(m == "DELETE" and "vm_firecracker_01" in u for m, u, _ in calls)
 
 
-def test_fly_persistent_volume_pro_auto_provision_and_reuse(tmp_path) -> None:
+def test_fly_persistent_volume_pro_auto_provision_and_reuse(tmp_path: Any) -> None:
     """Pro users opting into persist_volume auto-provision & reuse a 2 GB encrypted Fly Volume; Free users cannot."""
     from orchestrator.grader import provision_workspace
     from orchestrator.models import LAB_TEMPLATES, TIER_QUOTAS, ProvisionRequest
     from orchestrator.runtime import FlyMachinesRuntime
     from orchestrator.service import SandboxOrchestratorService
 
-    volumes: list[dict] = []
-    machine_payloads: list[dict] = []
+    volumes: list[dict[str, Any]] = []
+    machine_payloads: list[dict[str, Any]] = []
 
-    def fake_fly(method: str, url: str, body: dict | None):
+    def fake_fly(method: str, url: str, body: dict[str, Any] | None) -> tuple[int, Any]:
         if method == "GET" and url.endswith("/volumes"):
             return 200, list(volumes)
         if method == "POST" and url.endswith("/volumes"):
+            assert body is not None
             vol = {
                 "id": f"vol_persist_{len(volumes) + 1}",
                 "name": body["name"],
@@ -325,9 +328,10 @@ def test_fly_persistent_volume_pro_auto_provision_and_reuse(tmp_path) -> None:
     assert TIER_QUOTAS["pro"].ttl_minutes == 120
 
 
-def test_sprint_m4_m5_multiregion_preview_allowlist_steps_and_moto(tmp_path) -> None:
+def test_sprint_m4_m5_multiregion_preview_allowlist_steps_and_moto(tmp_path: Any) -> None:
     """Verify multi-region Fly routing (iad/ams/sin), port preview SSRF allowlist, step checker, .tf read & Moto AWS helper."""
     from fastapi import HTTPException
+
     from orchestrator.grader import check_lifecycle_steps, provision_workspace, read_workspace_file
     from orchestrator.models import ProvisionRequest
     from orchestrator.runtime import FlyMachinesRuntime
@@ -336,7 +340,7 @@ def test_sprint_m4_m5_multiregion_preview_allowlist_steps_and_moto(tmp_path) -> 
 
     regions_seen: list[str] = []
 
-    def fake_fly(method: str, url: str, body: dict | None):
+    def fake_fly(method: str, url: str, body: dict[str, Any] | None) -> tuple[int, Any]:
         if method == "POST" and url.endswith("/machines"):
             reg = (body or {}).get("region", "iad")
             regions_seen.append(reg)
@@ -395,9 +399,10 @@ def test_sprint_m4_m5_multiregion_preview_allowlist_steps_and_moto(tmp_path) -> 
     assert (lab9_root / "bin" / "start-local-aws").exists()
 
 
-def test_wave1_healthz_head_count_exact_and_no_select_star(monkeypatch) -> None:
+def test_wave1_healthz_head_count_exact_and_no_select_star(monkeypatch: Any) -> None:
     """Wave 1 (P0-5): /healthz uses HEAD Prefer:count=exact + short cache, never SELECT *."""
     import urllib.request
+
     from orchestrator.store import InMemorySessionStore, SupabaseSessionStore
 
     # 1. Verify SupabaseSessionStore.count_running uses HEAD + Prefer: count=exact + select=sandbox_id
@@ -407,13 +412,13 @@ def test_wave1_healthz_head_count_exact_and_no_select_star(monkeypatch) -> None:
         def __init__(self) -> None:
             self.headers = {"Content-Range": "0-0/17"}
 
-        def __enter__(self):
+        def __enter__(self) -> _FakeHeadResp:
             return self
 
-        def __exit__(self, *args):
-            return False
+        def __exit__(self, *args: Any) -> None:
+            return None
 
-    def _fake_urlopen(req, timeout=8):
+    def _fake_urlopen(req: Any, timeout: float = 8) -> _FakeHeadResp:
         captured.append(
             {
                 "method": req.get_method(),
@@ -440,11 +445,11 @@ def test_wave1_healthz_head_count_exact_and_no_select_star(monkeypatch) -> None:
             self.list_running_calls = 0
             self.count_running_calls = 0
 
-        def list_running(self, *, tenant_id=None, user_id=None):
+        def list_running(self, *, tenant_id: str | None = None, user_id: str | None = None) -> list[Any]:
             self.list_running_calls += 1
             return super().list_running(tenant_id=tenant_id, user_id=user_id)
 
-        def count_running(self, *, now_epoch=None) -> int:
+        def count_running(self, *, now_epoch: float | None = None) -> int:
             self.count_running_calls += 1
             return super().count_running(now_epoch=now_epoch)
 
@@ -504,6 +509,7 @@ def test_wave1_max_global_sandboxes_concurrent_burst() -> None:
 def test_wave1_reaper_cas_claim_prevents_double_stop() -> None:
     """Wave 1 (P0-5): Multi-replica reaper CAS claim stops each expired sandbox exactly once."""
     from concurrent.futures import ThreadPoolExecutor
+
     from orchestrator.models import ProvisionRequest
     from orchestrator.service import SandboxOrchestratorService
     from orchestrator.store import InMemorySessionStore

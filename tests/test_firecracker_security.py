@@ -1,7 +1,6 @@
 """Red-team anti-cheat, per-VM secret isolation, and stateless Firecracker tests."""
 from __future__ import annotations
 
-import os
 from pathlib import Path
 from typing import Any
 
@@ -332,6 +331,7 @@ def test_sprint_m0_vm_root_rce_and_egress_hardening(tmp_path: Path) -> None:
 def test_sprint_m1_terminal_token_reissue_extend_and_o1_polling() -> None:
     """Sprint M1: refresh token re-issue, +60m extend, tmux PTY, WS metrics push, no O(N^2) reap on reads."""
     from fastapi.testclient import TestClient
+
     from orchestrator.app import create_orchestrator_app
     from orchestrator.runtime import MemorySandboxRuntime
 
@@ -496,7 +496,7 @@ def test_free_range_sandbox_snapshots_restore_and_factory_reset(tmp_path: Path) 
     assert "Crucible Free-Range Cloud VM ready!" in r_pristine.json()["content"]
 
 
-def test_vm_agent_egress_firewall_has_no_name_errors(monkeypatch) -> None:
+def test_vm_agent_egress_firewall_has_no_name_errors(monkeypatch: Any) -> None:
     """Exercise _try_harden_egress_firewall with mocked root + iptables/ip6tables to prevent NameError crashes."""
     from orchestrator import vm_agent
 

@@ -11,7 +11,6 @@ and Lab 2 (Weak TLS 1.0 + Missing HSTS, NGINX 413 + Worker Limit).
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import random
@@ -20,8 +19,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import time
-import urllib.request
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -33,7 +30,9 @@ except Exception:  # pragma: no cover
     yaml = None
 
 try:
-    import psycopg  # type: ignore[import-untyped]
+    import psycopg as _psycopg  # type: ignore[import-untyped]
+
+    psycopg: Any = _psycopg
 except Exception:  # pragma: no cover
     psycopg = None
 

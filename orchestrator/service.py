@@ -6,9 +6,9 @@ import secrets
 import threading
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
-from orchestrator.grader import LAB_FAULTS, get_scenario_spec
+from orchestrator.grader import get_scenario_spec
 from orchestrator.models import (
     LAB_TEMPLATES,
     TIER_QUOTAS,
@@ -496,11 +496,14 @@ class SandboxOrchestratorService:
             raise SandboxNotFoundError(f"Sandbox '{sandbox_id}' is not running")
         getter = getattr(self.runtime, "get_metrics", None)
         if callable(getter):
-            return getter(
-                container_name=rec.container_name,
-                machine_id=rec.fly_machine_id,
-                vm_secret=rec.vm_secret,
-                private_ip=rec.private_ip,
+            return cast(
+                dict[str, Any],
+                getter(
+                    container_name=rec.container_name,
+                    machine_id=rec.fly_machine_id,
+                    vm_secret=rec.vm_secret,
+                    private_ip=rec.private_ip,
+                ),
             )
         return {
             "sandbox_id": rec.sandbox_id,
@@ -576,14 +579,17 @@ class SandboxOrchestratorService:
         fn = getattr(self.runtime, "control_loadgen", None)
         if not callable(fn):
             return {"ok": True, "loadgen": {"active": False, "target_rps": 0}}
-        return fn(
-            container_name=rec.container_name,
-            enabled=enabled,
-            rps=rps,
-            duration_s=duration_s,
-            machine_id=rec.fly_machine_id,
-            vm_secret=rec.vm_secret,
-            private_ip=rec.private_ip,
+        return cast(
+            dict[str, Any],
+            fn(
+                container_name=rec.container_name,
+                enabled=enabled,
+                rps=rps,
+                duration_s=duration_s,
+                machine_id=rec.fly_machine_id,
+                vm_secret=rec.vm_secret,
+                private_ip=rec.private_ip,
+            ),
         )
 
     def run_project_action(
@@ -602,14 +608,17 @@ class SandboxOrchestratorService:
         fn = getattr(self.runtime, "run_project_action", None)
         if not callable(fn):
             raise ValueError("Project runner not supported by current backend")
-        return fn(
-            container_name=rec.container_name,
-            action=action,
-            project_id=project_id,
-            use_reference=use_reference,
-            machine_id=rec.fly_machine_id,
-            vm_secret=rec.vm_secret,
-            private_ip=rec.private_ip,
+        return cast(
+            dict[str, Any],
+            fn(
+                container_name=rec.container_name,
+                action=action,
+                project_id=project_id,
+                use_reference=use_reference,
+                machine_id=rec.fly_machine_id,
+                vm_secret=rec.vm_secret,
+                private_ip=rec.private_ip,
+            ),
         )
 
     def list_files(self, *, sandbox_id: str, tenant_id: str, user_id: str) -> list[dict[str, Any]]:
@@ -619,11 +628,14 @@ class SandboxOrchestratorService:
         fn = getattr(self.runtime, "list_files", None)
         if not callable(fn):
             return []
-        return fn(
-            container_name=rec.container_name,
-            machine_id=rec.fly_machine_id,
-            vm_secret=rec.vm_secret,
-            private_ip=rec.private_ip,
+        return cast(
+            list[dict[str, Any]],
+            fn(
+                container_name=rec.container_name,
+                machine_id=rec.fly_machine_id,
+                vm_secret=rec.vm_secret,
+                private_ip=rec.private_ip,
+            ),
         )
 
     def read_file(
@@ -635,12 +647,15 @@ class SandboxOrchestratorService:
         fn = getattr(self.runtime, "read_file", None)
         if not callable(fn):
             raise FileNotFoundError("File editor not supported by current backend")
-        return fn(
-            container_name=rec.container_name,
-            path=path,
-            machine_id=rec.fly_machine_id,
-            vm_secret=rec.vm_secret,
-            private_ip=rec.private_ip,
+        return cast(
+            dict[str, Any],
+            fn(
+                container_name=rec.container_name,
+                path=path,
+                machine_id=rec.fly_machine_id,
+                vm_secret=rec.vm_secret,
+                private_ip=rec.private_ip,
+            ),
         )
 
     def write_file(
@@ -659,14 +674,17 @@ class SandboxOrchestratorService:
         fn = getattr(self.runtime, "write_file", None)
         if not callable(fn):
             raise ValueError("File editor not supported by current backend")
-        return fn(
-            container_name=rec.container_name,
-            path=path,
-            content=content,
-            reload=reload,
-            machine_id=rec.fly_machine_id,
-            vm_secret=rec.vm_secret,
-            private_ip=rec.private_ip,
+        return cast(
+            dict[str, Any],
+            fn(
+                container_name=rec.container_name,
+                path=path,
+                content=content,
+                reload=reload,
+                machine_id=rec.fly_machine_id,
+                vm_secret=rec.vm_secret,
+                private_ip=rec.private_ip,
+            ),
         )
 
     def list_snapshots(self, *, sandbox_id: str, tenant_id: str, user_id: str) -> dict[str, Any]:
@@ -676,11 +694,14 @@ class SandboxOrchestratorService:
         fn = getattr(self.runtime, "list_snapshots", None)
         if not callable(fn):
             return {"snapshots": [], "persistent_volume": False}
-        return fn(
-            container_name=rec.container_name,
-            machine_id=rec.fly_machine_id,
-            vm_secret=rec.vm_secret,
-            private_ip=rec.private_ip,
+        return cast(
+            dict[str, Any],
+            fn(
+                container_name=rec.container_name,
+                machine_id=rec.fly_machine_id,
+                vm_secret=rec.vm_secret,
+                private_ip=rec.private_ip,
+            ),
         )
 
     def create_snapshot(self, *, sandbox_id: str, tenant_id: str, user_id: str, name: str) -> dict[str, Any]:
@@ -690,12 +711,15 @@ class SandboxOrchestratorService:
         fn = getattr(self.runtime, "create_snapshot", None)
         if not callable(fn):
             raise ValueError("Snapshots not supported by current backend")
-        return fn(
-            container_name=rec.container_name,
-            name=name,
-            machine_id=rec.fly_machine_id,
-            vm_secret=rec.vm_secret,
-            private_ip=rec.private_ip,
+        return cast(
+            dict[str, Any],
+            fn(
+                container_name=rec.container_name,
+                name=name,
+                machine_id=rec.fly_machine_id,
+                vm_secret=rec.vm_secret,
+                private_ip=rec.private_ip,
+            ),
         )
 
     def restore_snapshot(self, *, sandbox_id: str, tenant_id: str, user_id: str, name: str) -> dict[str, Any]:
@@ -705,12 +729,15 @@ class SandboxOrchestratorService:
         fn = getattr(self.runtime, "restore_snapshot", None)
         if not callable(fn):
             raise ValueError("Snapshots not supported by current backend")
-        return fn(
-            container_name=rec.container_name,
-            name=name,
-            machine_id=rec.fly_machine_id,
-            vm_secret=rec.vm_secret,
-            private_ip=rec.private_ip,
+        return cast(
+            dict[str, Any],
+            fn(
+                container_name=rec.container_name,
+                name=name,
+                machine_id=rec.fly_machine_id,
+                vm_secret=rec.vm_secret,
+                private_ip=rec.private_ip,
+            ),
         )
 
     def reset_sandbox(self, *, sandbox_id: str, tenant_id: str, user_id: str) -> dict[str, Any]:
@@ -729,7 +756,7 @@ class SandboxOrchestratorService:
         rec.blind_fault_armed = False
         rec.blind_symptom = None
         self._store.upsert(rec)
-        return res
+        return cast(dict[str, Any], res)
 
     def preview_port(
         self,
@@ -746,13 +773,16 @@ class SandboxOrchestratorService:
         fn = getattr(self.runtime, "preview_port", None)
         if not callable(fn):
             raise ValueError("Live port preview is only supported on live Firecracker VMs.")
-        return fn(
-            container_name=rec.container_name,
-            port=port,
-            subpath=subpath,
-            machine_id=rec.fly_machine_id,
-            vm_secret=rec.vm_secret,
-            private_ip=rec.private_ip,
+        return cast(
+            dict[str, Any],
+            fn(
+                container_name=rec.container_name,
+                port=port,
+                subpath=subpath,
+                machine_id=rec.fly_machine_id,
+                vm_secret=rec.vm_secret,
+                private_ip=rec.private_ip,
+            ),
         )
 
     def check_steps(
@@ -768,12 +798,15 @@ class SandboxOrchestratorService:
             raise SandboxNotFoundError(f"Sandbox '{sandbox_id}' is not running")
         fn = getattr(self.runtime, "check_steps", None)
         if callable(fn):
-            return fn(
-                container_name=rec.container_name,
-                task_id=task_id,
-                machine_id=rec.fly_machine_id,
-                vm_secret=rec.vm_secret,
-                private_ip=rec.private_ip,
+            return cast(
+                dict[str, Any],
+                fn(
+                    container_name=rec.container_name,
+                    task_id=task_id,
+                    machine_id=rec.fly_machine_id,
+                    vm_secret=rec.vm_secret,
+                    private_ip=rec.private_ip,
+                ),
             )
         return {"task_id": task_id, "passed": False, "passed_count": 0, "total_count": 0, "steps": []}
 

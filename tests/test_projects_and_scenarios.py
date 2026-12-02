@@ -2,12 +2,22 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from fastapi.testclient import TestClient
 
 from orchestrator.app import create_orchestrator_app
-from orchestrator.build_projects import BUILD_PROJECTS, run_project_stage_tests, scaffold_project_workspace
-from orchestrator.grader import _scrubbed_subprocess_env, _unprivileged_preexec, arm_scenario_fault, list_all_scenarios
+from orchestrator.build_projects import (
+    BUILD_PROJECTS,
+    run_project_stage_tests,
+    scaffold_project_workspace,
+)
+from orchestrator.grader import (
+    _scrubbed_subprocess_env,
+    _unprivileged_preexec,
+    arm_scenario_fault,
+    list_all_scenarios,
+)
 from orchestrator.runtime import LinuxPtySandboxRuntime
 
 
@@ -152,7 +162,7 @@ def test_fly_warm_pool_claim_and_skip_launch() -> None:
 
     calls: list[tuple[str, str, dict | None]] = []
 
-    def fake_fly_api(method: str, path: str, body: dict | None):
+    def fake_fly_api(method: str, path: str, body: dict[str, Any] | None) -> tuple[int, Any]:
         calls.append((method, path, body))
         if method == "GET" and path.endswith("/machines"):
             return 200, [
@@ -206,6 +216,7 @@ def test_fly_warm_pool_claim_and_skip_launch() -> None:
     pool_res = rt.ensure_warm_pool(target_size=2)
     assert pool_res["created"] == 1
     create_call = next(b for m, p, b in calls if m == "POST" and p.endswith("/machines"))
+    assert create_call is not None
     assert create_call["skip_launch"] is True
     assert create_call["config"]["auto_destroy"] is False
     assert create_call["config"]["metadata"]["crucible_pool"] == "warm"
@@ -213,6 +224,7 @@ def test_fly_warm_pool_claim_and_skip_launch() -> None:
 
 def test_sprint2_deep_systems_chaos_scenarios(tmp_path: Path) -> None:
     import json
+
     from orchestrator.grader import verify_workspace_checks
 
     # 1. Postgres MVCC / WAL bloat

@@ -36,8 +36,11 @@ known-first-party = ["app", "mcp_server", "orchestrator", "tools", "voice_agent"
 
 [tool.ruff.lint.per-file-ignores]
 "scripts/generate_homelab_pdf.py" = ["E501"]
+"scripts/certify_live_firecracker.py" = ["E501"]
 "drills/micro-labs/**" = ["E501"]
 "drills/sql/run_sql_drills.py" = ["E501"]
+"orchestrator/**" = ["E501"]
+"tests/**" = ["E501"]
 
 [tool.mypy]
 python_version = "3.11"

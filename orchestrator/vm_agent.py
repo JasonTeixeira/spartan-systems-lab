@@ -39,14 +39,16 @@ import urllib.error
 import urllib.request
 from collections import deque
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 try:
-    import psycopg  # type: ignore[import-untyped]
+    import psycopg as _psycopg  # type: ignore[import-untyped]
+
+    psycopg: Any = _psycopg
 except Exception:  # pragma: no cover
     psycopg = None
 
@@ -578,7 +580,7 @@ def internal_preview_path(port: int, subpath: str) -> dict[str, Any]:
 @app.post("/internal/steps/check", dependencies=[Depends(_require_vm_secret)])
 def internal_check_steps(body: StepCheckBody) -> dict[str, Any]:
     _state["last_activity"] = time.time()
-    return check_lifecycle_steps(WORKSPACE_DIR, body.task_id)
+    return cast(dict[str, Any], check_lifecycle_steps(WORKSPACE_DIR, body.task_id))
 
 
 class ExtendTtlRequest(BaseModel):
@@ -657,7 +659,7 @@ def internal_list_files() -> dict[str, Any]:
 def internal_read_file(path: str = Query(..., min_length=1, max_length=200)) -> dict[str, Any]:
     _state["last_activity"] = time.time()
     try:
-        return read_workspace_file(WORKSPACE_DIR, path)
+        return cast(dict[str, Any], read_workspace_file(WORKSPACE_DIR, path))
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from None
     except ValueError as exc:
@@ -713,7 +715,7 @@ def internal_toxiproxy_apply(body: ToxiproxyApplyBody) -> dict[str, Any]:
 @app.get("/internal/flamegraph", dependencies=[Depends(_require_vm_secret)])
 def internal_flamegraph(duration_sec: int = Query(default=2, ge=1, le=10)) -> dict[str, Any]:
     _state["last_activity"] = time.time()
-    return capture_live_folded_stacks(duration_sec=duration_sec)
+    return cast(dict[str, Any], capture_live_folded_stacks(duration_sec=duration_sec))
 
 
 @app.post("/internal/loadgen", dependencies=[Depends(_require_vm_secret)])
@@ -735,10 +737,13 @@ async def internal_loadgen(body: LoadgenBody) -> dict[str, Any]:
 def internal_project_scaffold(body: ProjectActionBody) -> dict[str, Any]:
     _state["last_activity"] = time.time()
     try:
-        return scaffold_workspace_project(
-            WORKSPACE_DIR,
-            body.project_id,
-            use_reference=body.use_reference,
+        return cast(
+            dict[str, Any],
+            scaffold_workspace_project(
+                WORKSPACE_DIR,
+                body.project_id,
+                use_reference=body.use_reference,
+            ),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -748,7 +753,7 @@ def internal_project_scaffold(body: ProjectActionBody) -> dict[str, Any]:
 def internal_project_test(body: ProjectActionBody) -> dict[str, Any]:
     _state["last_activity"] = time.time()
     try:
-        return test_workspace_project(WORKSPACE_DIR, body.project_id)
+        return cast(dict[str, Any], test_workspace_project(WORKSPACE_DIR, body.project_id))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 

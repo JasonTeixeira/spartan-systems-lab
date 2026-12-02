@@ -222,7 +222,6 @@ async def main() -> None:
         assert_ok(st == 200 and lab2.get("fly_machine_id"), f"Lab 2 Firecracker VM booted in {boot2}s")
         report["bootLatenciesSec"].append(boot2)
         sid2 = str(lab2["sandbox_id"])
-        tok2 = str(lab2["terminal_token"])
         created_sids.append(sid2)
 
         st_m2, met2 = http_json("GET", f"/v1/sandboxes/{sid2}/metrics?tenant_id=cert-tenant&user_id=cert_lab2")
@@ -340,7 +339,7 @@ async def main() -> None:
             created_sids.append(str(v["sandbox_id"]))
 
         # Drop canary in VM #1, verify completely invisible in VM #2 & #3, verify distinct KVM hostnames!
-        out1 = await pty_exec(vms[0]["sandbox_id"], vms[0]["terminal_token"], "echo SECRET_CANARY_VM1 > /tmp/canary_vm1 && echo HOST=$(hostname)")
+        await pty_exec(vms[0]["sandbox_id"], vms[0]["terminal_token"], "echo SECRET_CANARY_VM1 > /tmp/canary_vm1 && echo HOST=$(hostname)")
         out2 = await pty_exec(vms[1]["sandbox_id"], vms[1]["terminal_token"], "echo CANARY=$(cat /tmp/canary_vm1 2>&1); echo HOST=$(hostname)")
         out3 = await pty_exec(vms[2]["sandbox_id"], vms[2]["terminal_token"], "echo CANARY=$(cat /tmp/canary_vm1 2>&1); echo HOST=$(hostname)")
         assert_ok("SECRET_CANARY_VM1" not in out2 and "SECRET_CANARY_VM1" not in out3, "Hardware KVM filesystem isolation verified: VM #1 canary invisible to VM #2 & #3")
