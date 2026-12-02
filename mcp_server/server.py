@@ -11,10 +11,12 @@ from typing import Any, Literal
 from mcp.server import MCPServer
 
 from mcp_server.core import (
+    analyze_folded_flamegraph,
     build_dashboard_pack,
     export_infra_to_archos_canvas,
     lookup_archos_canvases,
     lookup_toolbelt_and_runbooks,
+    plan_toxiproxy_fault,
     run_finops_estimate,
     run_qa_and_code_review,
 )
@@ -154,6 +156,44 @@ def infra_to_archos_canvas(
         confirm_write=confirm_write,
         output_path=output_path,
     )
+
+
+@mcp.tool()
+def toxiproxy_fault_plan(
+    preset_id: Literal[
+        "pg_latency_jitter",
+        "redis_tcp_reset_peer",
+        "upstream_bandwidth_starve",
+        "slicer_fragmentation",
+        "blackhole_partition",
+        "clear",
+    ],
+    dry_run: bool = True,
+    confirm_chaos: bool = False,
+    admin_url: str = "http://127.0.0.1:8474",
+) -> dict[str, Any]:
+    """
+    [APPROVAL-GATED CHAOS | scope: sandbox:chaos:toxiproxy] Preview or apply a Shopify Toxiproxy
+    TCP fault preset (latency/jitter, reset_peer, bandwidth starve, slicer, silent blackhole).
+    Defaults to dry_run=True. Live execution requires BOTH dry_run=False AND confirm_chaos=True.
+    """
+    return plan_toxiproxy_fault(
+        preset_id=preset_id,
+        dry_run=dry_run,
+        confirm_chaos=confirm_chaos,
+        admin_url=admin_url,
+    )
+
+
+@mcp.tool()
+def analyze_flamegraph_stacks(
+    folded_stacks: str,
+) -> dict[str, Any]:
+    """
+    [READ-ONLY | scope: local:perf:analyze] Parse Brendan Gregg stackcollapse-perf.pl folded
+    CPU stacks and return top hot functions plus Staff-level bottleneck diagnosis.
+    """
+    return analyze_folded_flamegraph(folded_stacks=folded_stacks)
 
 
 def main() -> None:

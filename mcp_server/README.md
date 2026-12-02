@@ -15,6 +15,8 @@ Your portable "handyman toolbelt" MCP server. Plug it into **Claude Code, Cursor
 | **`visualize_infra_and_cicd`** | `read_only` | `repo:read` | Parses `docker-compose.yml` and `.github/workflows/*.yml` into Mermaid & D2 diagrams. | `ValueError` on path traversal outside workspace. |
 | **`archos_canvas_lookup`** | `read_only` | `local:archos:read` | Searches all 120+ local ArchOS interactive canvases (`/Users/Sage/archos/knowledge/library.manifest.json`, including `Spartan Labs Infra`) by keyword or folder. | Returns `available: false` cleanly if ArchOS is not present on the host. |
 | **`infra_to_archos_canvas`** | `local_write_guarded` | `repo:write:canvases` | Parses real `docker-compose.yml`, Terraform `.tf` directories, or GitHub Actions YAML into a schema v3 ArchOS `.canvas.json` blueprint. **Defaults to `dry_run=True`**. | `PermissionError` if `dry_run=False` without explicit `confirm_write=True`; `ValueError` on unsafe `diagram_id` or path traversal. |
+| **`toxiproxy_fault_plan`** | `chaos_guarded` | `sandbox:chaos:toxiproxy` | Previews or applies Shopify Toxiproxy TCP fault presets (`pg_latency_jitter`, `redis_tcp_reset_peer`, `upstream_bandwidth_starve`, `slicer_fragmentation`, `blackhole_partition`, `clear`). **Defaults to `dry_run=True`**. | `PermissionError` if `dry_run=False` without explicit `confirm_chaos=True`; `ValueError` on non-loopback `admin_url` or unknown preset. |
+| **`analyze_flamegraph_stacks`** | `read_only` | `local:perf:analyze` | Parses Brendan Gregg `stackcollapse-perf.pl` folded stacks into top 10 hot CPU leaf/inclusive frames + Staff bottleneck diagnosis. | `ValueError` on empty/malformed stacks or payload > 128 KB. |
 
 ---
 

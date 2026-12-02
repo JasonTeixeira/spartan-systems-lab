@@ -30,6 +30,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     npm \
     openssl \
     pgbouncer \
+    perl \
     postgresql \
     postgresql-client \
     procps \
@@ -67,7 +68,14 @@ RUN ARCH="$(dpkg --print-architecture)" \
     && chmod 755 /usr/local/bin/tofu \
     && rm -f /tmp/tofu.zip \
     && curl -fsSL "https://dl.k8s.io/release/v1.31.4/bin/linux/${ARCH}/kubectl" -o /usr/local/bin/kubectl \
-    && chmod 755 /usr/local/bin/kubectl
+    && chmod 755 /usr/local/bin/kubectl \
+    && curl -fsSL "https://github.com/Shopify/toxiproxy/releases/download/v2.11.0/toxiproxy-server-linux-${ARCH}" -o /usr/local/bin/toxiproxy-server \
+    && curl -fsSL "https://github.com/Shopify/toxiproxy/releases/download/v2.11.0/toxiproxy-cli-linux-${ARCH}" -o /usr/local/bin/toxiproxy-cli \
+    && chmod 755 /usr/local/bin/toxiproxy-server /usr/local/bin/toxiproxy-cli \
+    && git clone --depth 1 https://github.com/brendangregg/FlameGraph.git /opt/flamegraph \
+    && chmod -R a+rX /opt/flamegraph \
+    && ln -sf /opt/flamegraph/flamegraph.pl /usr/local/bin/flamegraph.pl \
+    && ln -sf /opt/flamegraph/stackcollapse-perf.pl /usr/local/bin/stackcollapse-perf.pl
 
 # Create unprivileged student shell user (uid=1000, unprivileged group `users`)
 RUN useradd -m -u 1000 -g users -s /bin/bash operator
@@ -101,6 +109,7 @@ COPY orchestrator/ai_projects.py /opt/crucible-grader/ai_projects.py
 COPY orchestrator/data_projects.py /opt/crucible-grader/data_projects.py
 COPY orchestrator/scenarios_expanded.py /opt/crucible-grader/scenarios_expanded.py
 COPY orchestrator/grader.py /opt/crucible-grader/grader.py
+COPY orchestrator/toxiproxy_chaos.py /opt/crucible-grader/toxiproxy_chaos.py
 COPY orchestrator/vm_agent.py /opt/crucible-grader/vm_agent.py
 RUN chown -R root:root /opt/crucible-grader /opt/crucible-venv \
     && chmod 700 /opt/crucible-grader \

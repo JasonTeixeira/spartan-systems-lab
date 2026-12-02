@@ -85,6 +85,19 @@ except ImportError:
         write_workspace_file,
     )
 
+try:
+    from toxiproxy_chaos import (  # type: ignore[import-not-found]
+        TOXIPROXY_PRESETS,
+        apply_toxiproxy_preset,
+        capture_live_folded_stacks,
+    )
+except ImportError:
+    from orchestrator.toxiproxy_chaos import (
+        TOXIPROXY_PRESETS,
+        apply_toxiproxy_preset,
+        capture_live_folded_stacks,
+    )
+
 SANDBOX_ID = os.environ.get("SPARTAN_SANDBOX_ID", "sbx_local").strip()
 TEMPLATE_ID = os.environ.get("SPARTAN_TEMPLATE", "lab1-core-engine").strip()
 MODULE_ID = os.environ.get("SPARTAN_MODULE", "M01").strip()
@@ -680,6 +693,27 @@ def internal_chaos(body: ChaosBody | None = None) -> dict[str, Any]:
         "symptom": fault.symptom,
         "remediation_hint": fault.remediation_hint,
     }
+
+
+class ToxiproxyApplyBody(BaseModel):
+    preset_id: str = Field(min_length=2, max_length=64)
+    dry_run: bool = False
+
+
+@app.post("/internal/toxiproxy/apply", dependencies=[Depends(_require_vm_secret)])
+def internal_toxiproxy_apply(body: ToxiproxyApplyBody) -> dict[str, Any]:
+    _state["last_activity"] = time.time()
+    try:
+        res = apply_toxiproxy_preset(body.preset_id, dry_run=body.dry_run)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return {**res, "available_presets": sorted(TOXIPROXY_PRESETS.keys())}
+
+
+@app.get("/internal/flamegraph", dependencies=[Depends(_require_vm_secret)])
+def internal_flamegraph(duration_sec: int = Query(default=2, ge=1, le=10)) -> dict[str, Any]:
+    _state["last_activity"] = time.time()
+    return capture_live_folded_stacks(duration_sec=duration_sec)
 
 
 @app.post("/internal/loadgen", dependencies=[Depends(_require_vm_secret)])

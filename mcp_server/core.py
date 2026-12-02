@@ -1052,3 +1052,97 @@ def export_infra_to_archos_canvas(
         "written_path": written_path,
         "canvas_json": canvas_doc,
     }
+
+
+def lookup_toolbelt_and_runbook_safe(
+    query: str,
+    scope: str = "failures",
+    max_matches: int = 4,
+) -> dict[str, Any]:
+    """Read-only wrapper over lookup_toolbelt_and_runbooks for Pipecat voice sessions."""
+    valid_scopes = {"all", "toolbelt", "failures", "ai", "frameworks", "automation"}
+    clean_scope = scope if scope in valid_scopes else "failures"
+    return lookup_toolbelt_and_runbooks(
+        query=query,
+        scope=clean_scope,  # type: ignore[arg-type]
+        max_matches=max(1, min(8, int(max_matches))),
+    )
+
+
+def plan_toxiproxy_fault(
+    preset_id: str,
+    dry_run: bool = True,
+    confirm_chaos: bool = False,
+    admin_url: str = "http://127.0.0.1:8474",
+) -> dict[str, Any]:
+    """
+    [APPROVAL-GATED CHAOS | scope: sandbox:chaos:toxiproxy]
+    Preview or apply a Shopify Toxiproxy network fault preset.
+    Defaults to dry_run=True. Live execution requires BOTH dry_run=False AND confirm_chaos=True.
+    """
+    from orchestrator.toxiproxy_chaos import TOXIPROXY_PRESETS, apply_toxiproxy_preset
+
+    if not dry_run and not confirm_chaos:
+        raise PermissionError(
+            "Chaos fault execution blocked by policy: "
+            "pass BOTH dry_run=False AND confirm_chaos=True."
+        )
+    res = apply_toxiproxy_preset(preset_id=preset_id, admin_url=admin_url, dry_run=dry_run)
+    return {
+        "risk_level": "read_only" if dry_run else "chaos_confirmed",
+        "dry_run": dry_run,
+        "available_presets": sorted(TOXIPROXY_PRESETS.keys()),
+        **res,
+    }
+
+
+def analyze_folded_flamegraph(folded_stacks: str) -> dict[str, Any]:
+    """
+    [READ-ONLY | scope: local:perf:analyze]
+    Parse Brendan Gregg stackcollapse-perf.pl folded CPU stacks and return top hot frames
+    plus Staff-level bottleneck diagnosis hints.
+    """
+    from orchestrator.toxiproxy_chaos import parse_folded_stacks
+
+    if not folded_stacks or not folded_stacks.strip():
+        raise ValueError(
+            "folded_stacks must contain at least one `frame_a;frame_b <samples>` line."
+        )
+    if len(folded_stacks) > 131_072:
+        raise ValueError("folded_stacks exceeds 128 KB safety limit.")
+
+    parsed = parse_folded_stacks(folded_stacks)
+    if parsed["totalSamples"] <= 0:
+        raise ValueError("No valid `<stack> <positive_int>` folded lines could be parsed.")
+
+    hot = parsed["hotFunctions"]
+    top_fn = str(hot[0]["function"]) if hot else ""
+    top_lower = top_fn.lower()
+    if "lwlock" in top_lower or "seqscan" in top_lower or "heap" in top_lower:
+        diagnosis = (
+            "PostgreSQL table scan / buffer lock contention — "
+            "verify composite B-Tree index and VACUUM ANALYZE."
+        )
+    elif "rsa_" in top_lower or "bn_mod" in top_lower or "ssl_" in top_lower:
+        diagnosis = (
+            "TLS handshake CPU saturation — "
+            "enable ssl_session_cache shared:SSL and TLS 1.3 resumption."
+        )
+    elif "bcrypt" in top_lower or "blowfish" in top_lower:
+        diagnosis = (
+            "Synchronous CPU-bound work blocking asyncio event loop — "
+            "offload via asyncio.to_thread() or worker pool."
+        )
+    elif "conntrack" in top_lower or "spin_lock" in top_lower:
+        diagnosis = (
+            "Linux kernel conntrack/spinlock contention — "
+            "raise nf_conntrack_max and enable HTTP keepalive pooling."
+        )
+    else:
+        diagnosis = f"Hot CPU leaf dominated by '{top_fn}' ({hot[0]['selfPct']}% self CPU)."
+
+    return {
+        "risk_level": "read_only",
+        "diagnosis": diagnosis,
+        **parsed,
+    }
